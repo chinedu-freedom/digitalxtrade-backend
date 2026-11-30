@@ -129,11 +129,15 @@ const formatUser = (user) => {
     adminNote: user.adminNote || '',
     admin_note: user.adminNote || '',
     bitcoinAddress: user.bitcoinAddress || '',
+    bitcoin_address: user.bitcoinAddress || '',
     btc_address: user.bitcoinAddress || '',
     usdtTrc20Address: user.usdtTrc20Address || '',
+    usdt_trc20_address: user.usdtTrc20Address || '',
     usdt_address: user.usdtTrc20Address || '',
     usdtBep20Address: user.usdtBep20Address || '',
+    usdt_bep20_address: user.usdtBep20Address || '',
     litecoinAddress: user.litecoinAddress || '',
+    litecoin_address: user.litecoinAddress || '',
     ltc_address: user.litecoinAddress || '',
     createdAt: user.createdAt,
     created_at: user.createdAt,
@@ -745,10 +749,6 @@ const handleAdminUserUpdate = async (req, res) => {
       mobile,
       country,
       adminNote, admin_note,
-      bitcoinAddress, btc_address,
-      usdtTrc20Address, usdt_address,
-      usdtBep20Address, usdt_bep20_address,
-      litecoinAddress, ltc_address,
       secretQuestion, secret_question,
       secretAnswer, secret_answer,
       is_active, is_suspended, isSuspended,
@@ -798,11 +798,56 @@ const handleAdminUserUpdate = async (req, res) => {
     if (mobile !== undefined) dataToUpdate.mobile = mobile;
     if (country !== undefined) dataToUpdate.country = country;
     if (adminNote !== undefined || admin_note !== undefined) dataToUpdate.adminNote = adminNote ?? admin_note;
-    if (bitcoinAddress !== undefined || btc_address !== undefined) dataToUpdate.bitcoinAddress = bitcoinAddress ?? btc_address;
-    if (usdtTrc20Address !== undefined || usdt_address !== undefined) dataToUpdate.usdtTrc20Address = usdtTrc20Address ?? usdt_address;
-    const bepVal = usdtBep20Address ?? usdt_bep20_address;
-    if (bepVal !== undefined) dataToUpdate.usdtBep20Address = bepVal;
-    if (litecoinAddress !== undefined || ltc_address !== undefined) dataToUpdate.litecoinAddress = litecoinAddress ?? ltc_address;
+
+    const walletSources = [req.body, req.body?.user, req.body?.wallets, req.body?.walletAddresses].filter(
+      (src) => src && typeof src === 'object'
+    );
+    const nestedWalletSources = [req.body?.wallets, req.body?.walletAddresses].filter(
+      (src) => src && typeof src === 'object'
+    );
+    const resolveWalletValue = (topKeys, nestedKeys = []) => {
+      for (const src of walletSources) {
+        for (const key of topKeys) {
+          if (src[key] !== undefined) {
+            return typeof src[key] === 'string' ? src[key].trim() : (src[key] ?? '');
+          }
+        }
+      }
+      for (const src of nestedWalletSources) {
+        for (const key of nestedKeys) {
+          if (src[key] !== undefined) {
+            return typeof src[key] === 'string' ? src[key].trim() : (src[key] ?? '');
+          }
+        }
+      }
+      return undefined;
+    };
+
+    const walletFieldMap = {
+      bitcoinAddress: [
+        ['bitcoinAddress', 'bitcoin_address', 'btcAddress', 'btc_address', 'bitcoin_account_id'],
+        ['bitcoin', 'btc']
+      ],
+      usdtTrc20Address: [
+        ['usdtTrc20Address', 'usdt_trc20_address', 'usdtAddress', 'usdt_address', 'trc20Address', 'trc20_address', 'usdt_trc20_account_id'],
+        ['usdtTrc20', 'usdt_trc20', 'trc20', 'usdt']
+      ],
+      usdtBep20Address: [
+        ['usdtBep20Address', 'usdt_bep20_address', 'bep20Address', 'bep20_address', 'usdt_bep20_account_id'],
+        ['usdtBep20', 'usdt_bep20', 'bep20']
+      ],
+      litecoinAddress: [
+        ['litecoinAddress', 'litecoin_address', 'ltcAddress', 'ltc_address', 'litecoin_account_id'],
+        ['litecoin', 'ltc']
+      ]
+    };
+
+    for (const [prismaField, [topKeys, nestedKeys]] of Object.entries(walletFieldMap)) {
+      const val = resolveWalletValue(topKeys, nestedKeys);
+      if (val !== undefined) {
+        dataToUpdate[prismaField] = val;
+      }
+    }
     if (secretQuestion !== undefined || secret_question !== undefined) dataToUpdate.secretQuestion = secretQuestion ?? secret_question;
     if (secretAnswer !== undefined || secret_answer !== undefined) dataToUpdate.secretAnswer = secretAnswer ?? secret_answer;
     
@@ -902,6 +947,7 @@ const handleAdminUserUpdate = async (req, res) => {
 };
 
 router.put(['/admin/users/:id', '/admin/users/:id/update', '/users/:id', '/users/:id/update'], handleAdminUserUpdate);
+router.patch(['/admin/users/:id', '/admin/users/:id/update', '/users/:id', '/users/:id/update'], handleAdminUserUpdate);
 router.post(['/admin/users/:id/update', '/admin/users/:id', '/users/:id/update', '/users/:id'], handleAdminUserUpdate);
 
 // DELETE & POST /api/admin/users/:id/delete & destroy
