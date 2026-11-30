@@ -4,6 +4,7 @@ import bcrypt from 'bcryptjs';
 import jwt from 'jsonwebtoken';
 import prisma from '../lib/prisma.js';
 import { sendEmail, sendNewReferralRegisteredEmail } from '../services/emailService.js';
+import { extractWalletUpdates, formatUserWallets } from '../lib/walletFields.js';
 
 
 export const getClientIp = (req) => {
@@ -147,10 +148,7 @@ const formatUser = (user) => ({
   secretQuestion: user.secretQuestion,
   referralCode: user.referralCode,
   isEmailVerified: user.isEmailVerified,
-  bitcoinAddress: user.bitcoinAddress || '',
-  usdtTrc20Address: user.usdtTrc20Address || '',
-  usdtBep20Address: user.usdtBep20Address || '',
-  litecoinAddress: user.litecoinAddress || '',
+  ...formatUserWallets(user),
   createdAt: user.createdAt,
   lastLoginAt: user.lastLoginAt,
   last_login_at: user.lastLoginAt,
@@ -693,14 +691,6 @@ const handleUpdateProfile = async (req, res) => {
       full_name,
       newPassword,
       password,
-      bitcoinAddress,
-      bitcoin_account_id,
-      usdtTrc20Address,
-      usdt_trc20_account_id,
-      usdtBep20Address,
-      usdt_bep20_account_id,
-      litecoinAddress,
-      litecoin_account_id,
     } = req.body;
 
     const dataToUpdate = {};
@@ -731,17 +721,7 @@ const handleUpdateProfile = async (req, res) => {
       dataToUpdate.fullName = nameToUse;
     }
 
-    const btc = bitcoinAddress !== undefined ? bitcoinAddress : bitcoin_account_id;
-    if (btc !== undefined) dataToUpdate.bitcoinAddress = btc;
-
-    const trc = usdtTrc20Address !== undefined ? usdtTrc20Address : usdt_trc20_account_id;
-    if (trc !== undefined) dataToUpdate.usdtTrc20Address = trc;
-
-    const bep = usdtBep20Address !== undefined ? usdtBep20Address : usdt_bep20_account_id;
-    if (bep !== undefined) dataToUpdate.usdtBep20Address = bep;
-
-    const ltc = litecoinAddress !== undefined ? litecoinAddress : litecoin_account_id;
-    if (ltc !== undefined) dataToUpdate.litecoinAddress = ltc;
+    Object.assign(dataToUpdate, extractWalletUpdates(req.body));
 
     const passToUse = newPassword || password;
     if (passToUse && passToUse.trim().length > 0) {
@@ -771,7 +751,8 @@ const handleUpdateProfile = async (req, res) => {
   }
 };
 
-router.post('/profile', handleUpdateProfile);
-router.post('/user/profile', handleUpdateProfile);
+router.post(['/profile', '/user/profile'], handleUpdateProfile);
+router.put(['/profile', '/user/profile'], handleUpdateProfile);
+router.patch(['/profile', '/user/profile'], handleUpdateProfile);
 
 export default router;

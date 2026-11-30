@@ -11,6 +11,7 @@ import {
 } from '../lib/store.js';
 import { sendDepositEmail, sendWithdrawalEmail, sendReferralCommissionEmail } from '../services/emailService.js';
 import { getReferralSettings, saveReferralSettings, distributeReferralCommissions } from '../services/referralService.js';
+import { extractWalletUpdates, formatUserWallets } from '../lib/walletFields.js';
 
 const router = express.Router();
 const JWT_SECRET = process.env.JWT_SECRET || 'digital-project-secret-key-2026';
@@ -128,17 +129,7 @@ const formatUser = (user) => {
     country: user.country || '',
     adminNote: user.adminNote || '',
     admin_note: user.adminNote || '',
-    bitcoinAddress: user.bitcoinAddress || '',
-    bitcoin_address: user.bitcoinAddress || '',
-    btc_address: user.bitcoinAddress || '',
-    usdtTrc20Address: user.usdtTrc20Address || '',
-    usdt_trc20_address: user.usdtTrc20Address || '',
-    usdt_address: user.usdtTrc20Address || '',
-    usdtBep20Address: user.usdtBep20Address || '',
-    usdt_bep20_address: user.usdtBep20Address || '',
-    litecoinAddress: user.litecoinAddress || '',
-    litecoin_address: user.litecoinAddress || '',
-    ltc_address: user.litecoinAddress || '',
+    ...formatUserWallets(user),
     createdAt: user.createdAt,
     created_at: user.createdAt,
     lastLoginAt: user.lastLoginAt,
@@ -798,56 +789,7 @@ const handleAdminUserUpdate = async (req, res) => {
     if (mobile !== undefined) dataToUpdate.mobile = mobile;
     if (country !== undefined) dataToUpdate.country = country;
     if (adminNote !== undefined || admin_note !== undefined) dataToUpdate.adminNote = adminNote ?? admin_note;
-
-    const walletSources = [req.body, req.body?.user, req.body?.wallets, req.body?.walletAddresses].filter(
-      (src) => src && typeof src === 'object'
-    );
-    const nestedWalletSources = [req.body?.wallets, req.body?.walletAddresses].filter(
-      (src) => src && typeof src === 'object'
-    );
-    const resolveWalletValue = (topKeys, nestedKeys = []) => {
-      for (const src of walletSources) {
-        for (const key of topKeys) {
-          if (src[key] !== undefined) {
-            return typeof src[key] === 'string' ? src[key].trim() : (src[key] ?? '');
-          }
-        }
-      }
-      for (const src of nestedWalletSources) {
-        for (const key of nestedKeys) {
-          if (src[key] !== undefined) {
-            return typeof src[key] === 'string' ? src[key].trim() : (src[key] ?? '');
-          }
-        }
-      }
-      return undefined;
-    };
-
-    const walletFieldMap = {
-      bitcoinAddress: [
-        ['bitcoinAddress', 'bitcoin_address', 'btcAddress', 'btc_address', 'bitcoin_account_id'],
-        ['bitcoin', 'btc']
-      ],
-      usdtTrc20Address: [
-        ['usdtTrc20Address', 'usdt_trc20_address', 'usdtAddress', 'usdt_address', 'trc20Address', 'trc20_address', 'usdt_trc20_account_id'],
-        ['usdtTrc20', 'usdt_trc20', 'trc20', 'usdt']
-      ],
-      usdtBep20Address: [
-        ['usdtBep20Address', 'usdt_bep20_address', 'bep20Address', 'bep20_address', 'usdt_bep20_account_id'],
-        ['usdtBep20', 'usdt_bep20', 'bep20']
-      ],
-      litecoinAddress: [
-        ['litecoinAddress', 'litecoin_address', 'ltcAddress', 'ltc_address', 'litecoin_account_id'],
-        ['litecoin', 'ltc']
-      ]
-    };
-
-    for (const [prismaField, [topKeys, nestedKeys]] of Object.entries(walletFieldMap)) {
-      const val = resolveWalletValue(topKeys, nestedKeys);
-      if (val !== undefined) {
-        dataToUpdate[prismaField] = val;
-      }
-    }
+    Object.assign(dataToUpdate, extractWalletUpdates(req.body));
     if (secretQuestion !== undefined || secret_question !== undefined) dataToUpdate.secretQuestion = secretQuestion ?? secret_question;
     if (secretAnswer !== undefined || secret_answer !== undefined) dataToUpdate.secretAnswer = secretAnswer ?? secret_answer;
     

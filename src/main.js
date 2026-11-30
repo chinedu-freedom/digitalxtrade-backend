@@ -609,17 +609,23 @@ app.post('/api/withdraw', async (req, res) => {
 // POST update withdrawal account address
 app.post('/api/withdraw/account', async (req, res) => {
   try {
-    const { currencyId, accountId } = req.body;
+    const { currencyId, currency, accountId, address, walletAddress } = req.body;
     const user = await getAuthUser(req);
     if (!user) {
       return res.status(401).json({ success: false, message: 'Authentication required' });
     }
 
+    const rawCurr = String(currencyId || currency || '').toLowerCase().trim();
+    const nextAddress = String(accountId ?? address ?? walletAddress ?? '').trim();
+
     let updateField = {};
-    if (currencyId === 'bitcoin' || currencyId === 'BTC') updateField.bitcoinAddress = accountId;
-    else if (currencyId === 'usdt_trc20' || currencyId === 'USDT-TRC20') updateField.usdtTrc20Address = accountId;
-    else if (currencyId === 'usdt_bep20' || currencyId === 'USDT-BEP20') updateField.usdtBep20Address = accountId;
-    else if (currencyId === 'litecoin' || currencyId === 'LTC') updateField.litecoinAddress = accountId;
+    if (rawCurr === 'bitcoin' || rawCurr === 'btc') updateField.bitcoinAddress = nextAddress;
+    else if (rawCurr === 'usdt_trc20' || rawCurr === 'usdt-trc20' || rawCurr === 'trc20' || rawCurr.includes('trc20')) updateField.usdtTrc20Address = nextAddress;
+    else if (rawCurr === 'usdt_bep20' || rawCurr === 'usdt-bep20' || rawCurr === 'bep20' || rawCurr.includes('bep20')) updateField.usdtBep20Address = nextAddress;
+    else if (rawCurr === 'litecoin' || rawCurr === 'ltc') updateField.litecoinAddress = nextAddress;
+    else {
+      return res.status(400).json({ success: false, message: 'Unsupported currency for wallet address update' });
+    }
 
     const updatedUser = await prisma.user.update({
       where: { id: user.id },
