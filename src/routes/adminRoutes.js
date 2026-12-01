@@ -907,8 +907,8 @@ const handleAdminUserDelete = async (req, res) => {
 router.delete(['/admin/users/:id', '/admin/users/:id/delete'], handleAdminUserDelete);
 router.post(['/admin/users/:id/delete', '/admin/users/:id/destroy'], handleAdminUserDelete);
 
-// GET /api/admin/deposits & /api/admin/deposits/pending & /api/admin/deposits/approved & /api/admin/deposits/rejected
-router.get(['/admin/deposits', '/admin/deposits/pending', '/admin/deposits/approved', '/admin/deposits/rejected'], async (req, res) => {
+// GET /api/admin/deposits & /api/admin/deposits/pending & /api/admin/deposits/approved & /api/admin/deposits/rejected & /api/admin/deposits/completed
+router.get(['/admin/deposits', '/admin/deposits/pending', '/admin/deposits/approved', '/admin/deposits/rejected', '/admin/deposits/completed'], async (req, res) => {
   try {
     let whereClause = {};
     const statusParam = (req.query.status || '').toUpperCase();
@@ -918,6 +918,8 @@ router.get(['/admin/deposits', '/admin/deposits/pending', '/admin/deposits/appro
       whereClause.status = 'APPROVED';
     } else if (req.path.includes('rejected') || statusParam === 'REJECTED') {
       whereClause.status = 'REJECTED';
+    } else if (req.path.includes('completed') || statusParam === 'COMPLETED') {
+      whereClause.status = 'COMPLETED';
     }
 
     const deposits = await prisma.deposit.findMany({
@@ -2148,6 +2150,14 @@ router.post('/admin/user-notices/:id/delete', async (req, res) => {
 });
 
 
+const getCurrencySymbol = (currency) => {
+  const curr = (currency || 'USDT').toUpperCase();
+  if (curr.includes('BTC') || curr.includes('BITCOIN')) return '₿';
+  if (curr.includes('LTC') || curr.includes('LITECOIN')) return 'Ł';
+  if (curr.includes('ETH')) return 'Ξ';
+  return '₮';
+};
+
 // GET /api/admin/investments/expiring
 router.get('/admin/investments/expiring', async (req, res) => {
   try {
@@ -2201,13 +2211,7 @@ router.get('/admin/investments/expiring', async (req, res) => {
         }
       }
 
-      // Currency symbol mapping:
-      const curr = (d.currency || 'USDT').toUpperCase();
-      let currencySymbol = '₮';
-      if (curr.includes('BTC') || curr.includes('BITCOIN')) currencySymbol = '₿';
-      else if (curr.includes('LTC') || curr.includes('LITECOIN')) currencySymbol = 'Ł';
-      else if (curr.includes('ETH')) currencySymbol = 'Ξ';
-      else if (curr.includes('USDT') || curr.includes('TRC20') || curr.includes('BEP20')) currencySymbol = '₮';
+      const currencySymbol = getCurrencySymbol(d.currency);
 
       return {
         id: d.id,
@@ -2235,6 +2239,61 @@ router.get('/admin/investments/expiring', async (req, res) => {
   } catch (err) {
     console.error('Failed to get expiring investments:', err);
     return res.status(500).json({ success: false, message: 'Failed to get expiring investments' });
+  }
+});
+
+// GET /api/admin/investments/expired (Already completed/expired investments)
+router.get('/admin/investments/expired', async (req, res) => {
+  try {
+    const [deposits, plans] = await Promise.all([
+      prisma.deposit.findMany({
+        where: { status: 'COMPLETED' },
+        include: { user: true },
+        orderBy: [{ completedAt: 'desc' }, { createdAt: 'desc' }]
+      }),
+      prisma.investmentPlan.findMany()
+    ]);
+
+    const planMap = new Map();
+    plans.forEach((p) => {
+      planMap.set(p.id, p);
+      if (p.name) planMap.set(p.name.toLowerCase().trim(), p);
+    });
+
+    const items = deposits.map((d) => {
+      const plan = (d.planId && planMap.get(d.planId)) ||
+                   (d.planName && planMap.get(d.planName.toLowerCase().trim())) ||
+                   null;
+
+      const expiredAt = d.completedAt || d.updatedAt || d.createdAt;
+
+      return {
+        id: d.id,
+        userId: d.userId,
+        username: d.user?.username || d.user?.fullName || 'User',
+        email: d.user?.email || '',
+        plan: d.planName || plan?.name || 'Investment Plan',
+        amount: d.amount,
+        totalProfitEarned: d.totalProfitEarned || 0,
+        payoutsCount: d.payoutsCount || 0,
+        currency: d.currency || 'USDT (TRC20)',
+        currencySymbol: getCurrencySymbol(d.currency),
+        status: d.status,
+        createdAt: d.createdAt,
+        completedAt: d.completedAt,
+        expiredAt: new Date(expiredAt).toISOString()
+      };
+    });
+
+    return res.json({
+      success: true,
+      items,
+      data: items,
+      count: items.length
+    });
+  } catch (err) {
+    console.error('Failed to get expired investments:', err);
+    return res.status(500).json({ success: false, message: 'Failed to get expired investments' });
   }
 });
 
