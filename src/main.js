@@ -449,7 +449,19 @@ app.post(['/api/user/deposits/:id/cancel', '/api/investments/:id/cancel', '/api/
 // POST submit a withdrawal request
 app.post('/api/withdraw', async (req, res) => {
     try {
-      const { currencyId, amount, address, walletType, wallet_type } = req.body;
+      const {
+        currencyId,
+        currency,
+        amount,
+        address,
+        walletAddress,
+        wallet_address,
+        accountId,
+        account_id,
+        destination,
+        walletType,
+        wallet_type
+      } = req.body;
       const numAmount = parseFloat(amount);
       const user = await getAuthUser(req);
 
@@ -532,12 +544,13 @@ app.post('/api/withdraw', async (req, res) => {
     }
 
     // Determine target wallet address
-    let targetAddress = address;
+    const rawCurr = String(currencyId || currency || '').toLowerCase().trim();
+    let targetAddress = String(address ?? walletAddress ?? wallet_address ?? accountId ?? account_id ?? destination ?? '').trim();
     if (!targetAddress) {
-      if (currencyId === 'bitcoin') targetAddress = user.bitcoinAddress;
-      else if (currencyId === 'usdt_trc20') targetAddress = user.usdtTrc20Address;
-      else if (currencyId === 'usdt_bep20') targetAddress = user.usdtBep20Address;
-      else if (currencyId === 'litecoin') targetAddress = user.litecoinAddress;
+      if (rawCurr === 'bitcoin' || rawCurr === 'btc') targetAddress = user.bitcoinAddress;
+      else if (rawCurr === 'usdt_trc20' || rawCurr === 'usdt-trc20' || rawCurr === 'trc20' || rawCurr.includes('trc20')) targetAddress = user.usdtTrc20Address;
+      else if (rawCurr === 'usdt_bep20' || rawCurr === 'usdt-bep20' || rawCurr === 'bep20' || rawCurr.includes('bep20')) targetAddress = user.usdtBep20Address;
+      else if (rawCurr === 'litecoin' || rawCurr === 'ltc') targetAddress = user.litecoinAddress;
     }
 
     if (!targetAddress) {
@@ -558,7 +571,13 @@ app.post('/api/withdraw', async (req, res) => {
       data: dataToDecrement
     });
 
-    const currencyName = currencyId === 'bitcoin' ? 'BTC' : currencyId === 'litecoin' ? 'LTC' : (currencyId === 'usdt_bep20' ? 'USDT-BEP20' : 'USDT-TRC20');
+    const currencyName = (rawCurr === 'bitcoin' || rawCurr === 'btc')
+      ? 'BTC'
+      : (rawCurr === 'litecoin' || rawCurr === 'ltc')
+        ? 'LTC'
+        : (rawCurr === 'usdt_bep20' || rawCurr === 'usdt-bep20' || rawCurr.includes('bep20'))
+          ? 'USDT-BEP20'
+          : 'USDT-TRC20';
 
     // Dynamic platform fee configured by Admin (defaults to 5%)
     const chargePercent = parseFloat(dwConfig.payoutCharge !== undefined ? dwConfig.payoutCharge : 5);

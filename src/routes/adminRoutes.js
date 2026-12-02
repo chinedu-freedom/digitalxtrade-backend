@@ -1188,6 +1188,7 @@ router.get(['/admin/withdrawals', '/admin/withdrawals/pending', '/admin/withdraw
       net_amount: w.netAmount,
       currency: w.currency,
       destination: w.walletAddress,
+      walletAddress: w.walletAddress,
       wallet_address: w.walletAddress,
       status: w.status,
       created_at: w.createdAt,
@@ -1219,6 +1220,8 @@ router.get(['/admin/withdraw/details/:id', '/admin/withdrawals/:id'], async (req
       success: true,
       withdrawal: {
         ...withdrawal,
+        wallet_address: withdrawal.walletAddress,
+        destination: withdrawal.walletAddress,
         user: withdrawal.user ? formatUser(withdrawal.user) : null
       }
     });
