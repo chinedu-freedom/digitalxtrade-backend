@@ -658,11 +658,53 @@ router.post(['/admin/users/balance', '/admin/users/:id/balance'], async (req, re
     updateData[targetField] = newVal;
 
     if (targetField !== 'stakedBalance') {
-      const btc = targetField === 'btcBalance' ? newVal : Number(user.btcBalance || 0);
-      const trc = targetField === 'usdtTrc20Balance' ? newVal : Number(user.usdtTrc20Balance || 0);
-      const bep = targetField === 'usdtBep20Balance' ? newVal : Number(user.usdtBep20Balance || 0);
-      const ltc = targetField === 'ltcBalance' ? newVal : Number(user.ltcBalance || 0);
-      updateData.balance = btc + trc + bep + ltc;
+      const curDepositBal = Number(user.depositBalance || 0);
+      const curProfitBal = Number(user.profitBalance || 0);
+      const isProfitWallet = lowWallet.includes('profit');
+
+      if (isCredit) {
+        const newDepositBal = isProfitWallet ? curDepositBal : curDepositBal + numAmt;
+        const newProfitBal = isProfitWallet ? curProfitBal + numAmt : curProfitBal;
+        updateData.depositBalance = newDepositBal;
+        updateData.profitBalance = newProfitBal;
+        updateData.balance = newDepositBal + newProfitBal;
+      } else {
+        let remaining = numAmt;
+        let newDepositBal = curDepositBal;
+        let newProfitBal = curProfitBal;
+
+        if (isProfitWallet) {
+          const fromProfit = Math.min(newProfitBal, remaining);
+          newProfitBal -= fromProfit;
+          remaining -= fromProfit;
+          const fromDeposit = Math.min(newDepositBal, remaining);
+          newDepositBal -= fromDeposit;
+        } else {
+          const fromDeposit = Math.min(newDepositBal, remaining);
+          newDepositBal -= fromDeposit;
+          remaining -= fromDeposit;
+          const fromProfit = Math.min(newProfitBal, remaining);
+          newProfitBal -= fromProfit;
+        }
+
+        // If selected crypto sub-wallet didn't cover the full debit, deduct remainder from other sub-wallets
+        let subRemaining = Math.max(0, numAmt - currentVal);
+        if (subRemaining > 0) {
+          for (const f of ['usdtTrc20Balance', 'btcBalance', 'usdtBep20Balance', 'ltcBalance']) {
+            if (f === targetField || subRemaining <= 0) continue;
+            const bal = Number(user[f] || 0);
+            if (bal > 0) {
+              const take = Math.min(bal, subRemaining);
+              updateData[f] = bal - take;
+              subRemaining -= take;
+            }
+          }
+        }
+
+        updateData.depositBalance = newDepositBal;
+        updateData.profitBalance = newProfitBal;
+        updateData.balance = newDepositBal + newProfitBal;
+      }
     }
 
 
@@ -996,30 +1038,36 @@ router.post('/admin/deposits/:id/approve', async (req, res) => {
       return res.status(404).json({ success: false, message: 'Deposit not found' });
     }
 
+    if (deposit.status === 'APPROVED' || deposit.status === 'COMPLETED') {
+      return res.status(400).json({ success: false, message: 'Deposit is already approved' });
+    }
+
     const updatedDeposit = await prisma.deposit.update({
       where: { id },
       data: {
-        status: 'APPROVED',
-        adminNote: req.body?.adminNote || (isProfit ? 'Credited to Profit Balance' : 'Credited to Deposit Balance')
+        status: isProfit ? 'COMPLETED' : 'APPROVED',
+        ...(isProfit ? { completedAt: new Date() } : {}),
+        adminNote: req.body?.adminNote || (isProfit ? 'Credited to Profit Balance' : 'Staked in Investment Plan')
       }
     });
 
-    // Credit user's main balance, target wallet (depositBalance or profitBalance), and update totalDeposits
+    // Update user balances:
+    // - If credited directly to Profit Balance: add to profitBalance, balance, currency wallet, totalDeposits.
+    // - If approved for a plan (default): stake into stakedBalance & totalDeposits (capital returns to depositBalance on maturity).
     if (deposit.userId) {
       const field = getCurrencyField(deposit.currency);
       const updateData = {
-        balance: { increment: deposit.amount },
         totalDeposits: { increment: deposit.amount }
       };
 
       if (isProfit) {
         updateData.profitBalance = { increment: deposit.amount };
+        updateData.balance = { increment: deposit.amount };
+        if (field) {
+          updateData[field] = { increment: deposit.amount };
+        }
       } else {
-        updateData.depositBalance = { increment: deposit.amount };
-      }
-
-      if (field) {
-        updateData[field] = { increment: deposit.amount };
+        updateData.stakedBalance = { increment: deposit.amount };
       }
 
       await prisma.user.update({

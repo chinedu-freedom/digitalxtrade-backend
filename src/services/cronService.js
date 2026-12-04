@@ -320,13 +320,17 @@ async function finalizeCompletedInvestment(deposit, user, plan, capitalReturn, s
       }),
     ];
 
+    const currentStaked = parseFloat(user.stakedBalance || 0);
     const userUpdate = {
-      stakedBalance: { decrement: depositAmount },
+      stakedBalance: Math.max(0, currentStaked - depositAmount),
     };
 
-    // Capital / Principal Return handling (matching stakelab-backend)
+    // Capital / Principal Return handling
     if (capitalReturn) {
       stats.capitalReturned += depositAmount;
+      userUpdate.depositBalance = {
+        increment: depositAmount,
+      };
       userUpdate.balance = {
         ...userUpdate.balance,
         increment: (userUpdate.balance?.increment || 0) + depositAmount,

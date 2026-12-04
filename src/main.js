@@ -817,15 +817,29 @@ app.post(['/api/deposit', '/api/deposits'], async (req, res) => {
         });
       }
 
-      // Deduct from specific currency balance & user wallet (profit/deposit), add to staked balance in PostgreSQL
+      // Deduct from specific currency balance (and any remaining across other sub-wallets) + deposit/profit/total balance
       const updateData = {
         stakedBalance: { increment: numAmount },
         totalDeposits: { increment: numAmount }
       };
 
-      if (currencyBalanceField) {
-        const curVal = Math.max(0, parseFloat(user[currencyBalanceField] || 0));
-        updateData[currencyBalanceField] = Math.max(0, curVal - numAmount);
+      let subRemaining = numAmount;
+      const subWalletOrder = [
+        currencyBalanceField,
+        'usdtTrc20Balance',
+        'btcBalance',
+        'usdtBep20Balance',
+        'ltcBalance'
+      ].filter((f, idx, arr) => f && arr.indexOf(f) === idx);
+
+      for (const field of subWalletOrder) {
+        if (subRemaining <= 0) break;
+        const curVal = Math.max(0, parseFloat(user[field] || 0));
+        if (curVal > 0) {
+          const take = Math.min(curVal, subRemaining);
+          updateData[field] = curVal - take;
+          subRemaining -= take;
+        }
       }
 
       // Exact deduction logic:
@@ -836,7 +850,7 @@ app.post(['/api/deposit', '/api/deposits'], async (req, res) => {
 
       const newDepositBal = Math.max(0, userDeposit - depositDeduct);
       const newProfitBal = Math.max(0, userProfit - profitDeduct);
-      const newTotalBal = Math.max(0, totalUserBal - numAmount);
+      const newTotalBal = newDepositBal + newProfitBal;
 
       updateData.depositBalance = newDepositBal;
       updateData.profitBalance = newProfitBal;
@@ -898,6 +912,10 @@ app.post(['/api/deposit', '/api/deposits'], async (req, res) => {
           balance: Number(updatedUser.balance || 0),
           profitBalance: Number(updatedUser.profitBalance || 0),
           depositBalance: Number(updatedUser.depositBalance || 0),
+          btcBalance: Number(updatedUser.btcBalance || 0),
+          usdtTrc20Balance: Number(updatedUser.usdtTrc20Balance || 0),
+          usdtBep20Balance: Number(updatedUser.usdtBep20Balance || 0),
+          ltcBalance: Number(updatedUser.ltcBalance || 0),
           stakedBalance: Number(updatedUser.stakedBalance || 0),
           totalDeposits: Number(updatedUser.totalDeposits || 0),
         },
