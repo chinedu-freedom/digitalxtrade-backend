@@ -613,9 +613,9 @@ router.post('/admin/users/:id/impersonate', async (req, res) => {
 });
 
 // POST /api/admin/users/balance & /api/admin/users/:id/balance (Credit or Debit User Balance)
-router.post(['/admin/users/balance', '/admin/users/:id/balance'], async (req, res) => {
+router.post(['/admin/users/balance', '/admin/users/:id/balance', '/users/balance', '/users/:id/balance'], async (req, res) => {
   try {
-    const id = req.params.id || req.body.user_id || req.body.userId;
+    const id = req.params.id || req.body.user_id || req.body.userId || req.body.id;
     const { amount, action, type, wallet_type, walletType, remark, note } = req.body;
     const numAmt = parseFloat(amount);
 
@@ -623,7 +623,13 @@ router.post(['/admin/users/balance', '/admin/users/:id/balance'], async (req, re
       return res.status(400).json({ success: false, message: 'Please provide a valid positive amount' });
     }
 
-    const user = await prisma.user.findUnique({ where: { id } });
+    if (!id) {
+      return res.status(400).json({ success: false, message: 'User ID is required' });
+    }
+
+    const user = await prisma.user.findFirst({
+      where: { OR: [{ id: String(id) }, { email: String(id) }, { username: String(id) }] }
+    });
     if (!user) {
       return res.status(404).json({ success: false, message: 'User not found' });
     }
@@ -710,7 +716,7 @@ router.post(['/admin/users/balance', '/admin/users/:id/balance'], async (req, re
 
 
     const updatedUser = await prisma.user.update({
-      where: { id },
+      where: { id: user.id },
       data: updateData,
       include: {
         deposits: true,
@@ -722,7 +728,7 @@ router.post(['/admin/users/balance', '/admin/users/:id/balance'], async (req, re
 
     await prisma.transaction.create({
       data: {
-        userId: id,
+        userId: user.id,
         type: isCredit ? 'ADMIN_CREDIT' : 'ADMIN_DEBIT',
         amount: numAmt,
         description: remark || note || `Admin ${isCredit ? 'credit' : 'debit'} of $${numAmt.toFixed(2)} to ${rawWallet}`,
