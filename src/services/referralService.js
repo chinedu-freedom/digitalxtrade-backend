@@ -144,26 +144,27 @@ export async function distributeReferralCommissions({ userId, depositAmount, dep
         const commissionAmount = numAmount * (percent / 100);
 
         if (commissionAmount > 0) {
-          // Increment inviter balances in real PostgreSQL database
-          await prisma.user.update({
-            where: { id: inviter.id },
-            data: {
-              balance: { increment: commissionAmount },
-              profitBalance: { increment: commissionAmount },
-              referralCommissions: { increment: commissionAmount }
-            }
-          });
-
-          // Create permanent Transaction record for referral commission
           const txDesc = `Level ${levelNum} (${percent.toFixed(2)}%) Referral Commission from ${refereeName}'s ${source} of $${numAmount.toFixed(2)}`;
-          const tx = await prisma.transaction.create({
-            data: {
-              userId: inviter.id,
-              type: 'COMMISSION',
-              amount: commissionAmount,
-              description: txDesc,
-              status: 'COMPLETED'
-            }
+          await prisma.$transaction(async (tx) => {
+            await tx.user.update({
+              where: { id: inviter.id },
+              data: {
+                balance: { increment: commissionAmount },
+                profitBalance: { increment: commissionAmount },
+                usdtTrc20Balance: { increment: commissionAmount },
+                referralCommissions: { increment: commissionAmount }
+              }
+            });
+
+            await tx.transaction.create({
+              data: {
+                userId: inviter.id,
+                type: 'COMMISSION',
+                amount: commissionAmount,
+                description: txDesc,
+                status: 'COMPLETED'
+              }
+            });
           });
 
           // Dispatch official referral commission email asynchronously

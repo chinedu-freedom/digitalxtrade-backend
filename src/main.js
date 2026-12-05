@@ -587,10 +587,12 @@ app.post('/api/withdraw', async (req, res) => {
       }
     }
 
-    const updatedUser = await prisma.user.update({
-      where: { id: user.id },
-      data: dataToDecrement
-    });
+    if (subRemaining > 0.000001) {
+      return res.status(409).json({
+        success: false,
+        message: 'Your crypto wallet balances need reconciliation before this withdrawal can be submitted. Please contact support.'
+      });
+    }
 
     const currencyName = (rawCurr === 'bitcoin' || rawCurr === 'btc')
       ? 'BTC'
@@ -605,31 +607,56 @@ app.post('/api/withdraw', async (req, res) => {
     const charge = parseFloat(((numAmount * chargePercent) / 100).toFixed(2));
     const netAmount = parseFloat(Math.max(0, numAmount - charge).toFixed(2));
 
-    // Create persistent Withdrawal record
-    const withdrawal = await prisma.withdrawal.create({
-      data: {
-        userId: user.id,
-        amount: numAmount,
-        netAmount: netAmount,
-        charge: charge,
-        currency: currencyName,
-        walletAddress: targetAddress,
-        status: 'PENDING'
-      }
+    const withdrawal = await prisma.$transaction(async (tx) => {
+      const debit = await tx.user.updateMany({
+        where: {
+          id: user.id,
+          balance: user.balance,
+          depositBalance: user.depositBalance,
+          profitBalance: user.profitBalance,
+          btcBalance: user.btcBalance,
+          usdtTrc20Balance: user.usdtTrc20Balance,
+          usdtBep20Balance: user.usdtBep20Balance,
+          ltcBalance: user.ltcBalance,
+        },
+        data: dataToDecrement,
+      });
+      if (debit.count !== 1) return null;
+
+      const createdWithdrawal = await tx.withdrawal.create({
+        data: {
+          userId: user.id,
+          amount: numAmount,
+          netAmount,
+          charge,
+          currency: currencyName,
+          walletAddress: targetAddress,
+          status: 'PENDING',
+        },
+      });
+
+      await tx.transaction.create({
+        data: {
+          id: createdWithdrawal.id,
+          userId: user.id,
+          type: 'WITHDRAWAL',
+          amount: numAmount,
+          description: charge > 0
+            ? `Profit balance withdrawal of $${numAmount.toFixed(2)} (Fee: $${charge.toFixed(2)} [${chargePercent}%], Net: $${netAmount.toFixed(2)}) to ${targetAddress} (${currencyName})`
+            : `Profit balance withdrawal of $${numAmount.toFixed(2)} to ${targetAddress} (${currencyName})`,
+          status: 'PENDING',
+        },
+      });
+
+      return createdWithdrawal;
     });
 
-    // Create persistent Transaction record
-    await prisma.transaction.create({
-      data: {
-        userId: user.id,
-        type: 'WITHDRAWAL',
-        amount: numAmount,
-        description: charge > 0
-          ? `Profit balance withdrawal of $${numAmount.toFixed(2)} (Fee: $${charge.toFixed(2)} [${chargePercent}%], Net: $${netAmount.toFixed(2)}) to ${targetAddress} (${currencyName})`
-          : `Profit balance withdrawal of $${numAmount.toFixed(2)} to ${targetAddress} (${currencyName})`,
-        status: 'PENDING'
-      }
-    });
+    if (!withdrawal) {
+      return res.status(409).json({
+        success: false,
+        message: 'Your balance changed while this withdrawal was being submitted. Refresh your balance and try again.'
+      });
+    }
 
     return res.json({
       success: true,
@@ -638,7 +665,7 @@ app.post('/api/withdraw', async (req, res) => {
       charge,
       netAmount,
       chargePercent,
-      newBalance: updatedUser.balance
+      newBalance: newTotalBal
     });
   } catch (err) {
     console.error('Submit withdrawal error:', err);
@@ -1134,29 +1161,42 @@ app.all(['/api/oxapay-webhook', '/oxapay-webhook'], async (req, res) => {
       }
 
       if (deposit && deposit.status !== 'APPROVED') {
-        await prisma.$transaction(async (tx) => {
-          await tx.deposit.update({
-            where: { id: deposit.id },
+        const depositCurrency = String(deposit.currency || '').toUpperCase();
+        const depositWalletField = depositCurrency.includes('BTC') || depositCurrency.includes('BITCOIN')
+          ? 'btcBalance'
+          : depositCurrency.includes('BEP')
+            ? 'usdtBep20Balance'
+            : depositCurrency.includes('LTC') || depositCurrency.includes('LITECOIN')
+              ? 'ltcBalance'
+              : 'usdtTrc20Balance';
+
+        const credited = await prisma.$transaction(async (tx) => {
+          const transition = await tx.deposit.updateMany({
+            where: { id: deposit.id, status: 'PENDING' },
             data: { status: 'APPROVED' }
           });
+          if (transition.count !== 1) return false;
 
           await tx.user.update({
             where: { id: deposit.userId },
             data: {
               balance: { increment: deposit.amount },
+              [depositWalletField]: { increment: deposit.amount },
               totalDeposits: { increment: deposit.amount }
             }
           });
 
-          const existingTx = await tx.transaction.findFirst({
+          const exactTx = await tx.transaction.findUnique({ where: { id: deposit.id } });
+          const matchingTxs = exactTx ? [] : await tx.transaction.findMany({
             where: {
-              OR: [
-                { id: deposit.id },
-                { userId: deposit.userId, amount: deposit.amount, status: 'PENDING', type: 'DEPOSIT' }
-              ]
+              userId: deposit.userId,
+              amount: deposit.amount,
+              status: 'PENDING',
+              type: 'DEPOSIT'
             },
-            orderBy: { createdAt: 'desc' }
+            take: 2
           });
+          const existingTx = exactTx || (matchingTxs.length === 1 ? matchingTxs[0] : null);
           if (existingTx) {
             await tx.transaction.update({
               where: { id: existingTx.id },
@@ -1177,7 +1217,13 @@ app.all(['/api/oxapay-webhook', '/oxapay-webhook'], async (req, res) => {
               }
             });
           }
+
+          return true;
         });
+
+        if (!credited) {
+          return res.status(200).json({ ok: true, message: 'Deposit already processed' });
+        }
 
         // Send email notification to user asynchronously
         prisma.user.findUnique({ where: { id: deposit.userId }, include: { referredBy: true } })

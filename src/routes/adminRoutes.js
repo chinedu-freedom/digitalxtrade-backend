@@ -1302,31 +1302,32 @@ router.post('/admin/withdrawals/:id/approve', async (req, res) => {
       return res.status(400).json({ success: false, message: 'Withdrawal is already rejected' });
     }
 
-    const updated = await prisma.withdrawal.update({
-      where: { id },
-      data: { status: 'APPROVED' }
-    });
+    const updated = await prisma.$transaction(async (tx) => {
+      const transition = await tx.withdrawal.updateMany({
+        where: { id, status: 'PENDING' },
+        data: { status: 'APPROVED' }
+      });
+      if (transition.count !== 1) return null;
 
-    // Update user's totalWithdrawals counter
-    if (withdrawal.userId) {
-      await prisma.user.update({
+      await tx.user.update({
         where: { id: withdrawal.userId },
         data: { totalWithdrawals: { increment: withdrawal.amount } }
       });
 
-      // Update existing withdrawal transaction record to maintain single card
-      const existingTx = await prisma.transaction.findFirst({
+      const exactTx = await tx.transaction.findUnique({ where: { id: withdrawal.id } });
+      const matchingTxs = exactTx ? [] : await tx.transaction.findMany({
         where: {
-          OR: [
-            { id: withdrawal.id },
-            { userId: withdrawal.userId, amount: withdrawal.amount, status: 'PENDING', type: 'WITHDRAWAL' }
-          ]
+          userId: withdrawal.userId,
+          amount: withdrawal.amount,
+          status: 'PENDING',
+          type: 'WITHDRAWAL'
         },
-        orderBy: { createdAt: 'desc' }
+        take: 2
       });
+      const existingTx = exactTx || (matchingTxs.length === 1 ? matchingTxs[0] : null);
 
       if (existingTx) {
-        await prisma.transaction.update({
+        await tx.transaction.update({
           where: { id: existingTx.id },
           data: {
             status: 'COMPLETED',
@@ -1334,7 +1335,7 @@ router.post('/admin/withdrawals/:id/approve', async (req, res) => {
           }
         });
       } else {
-        await prisma.transaction.create({
+        await tx.transaction.create({
           data: {
             id: withdrawal.id,
             userId: withdrawal.userId,
@@ -1346,14 +1347,19 @@ router.post('/admin/withdrawals/:id/approve', async (req, res) => {
         });
       }
 
-      // Send email notification to user asynchronously
-      if (withdrawal.user) {
-        sendWithdrawalEmail({
-          user: withdrawal.user,
-          withdrawal: updated,
-          action: 'APPROVED'
-        }).catch(e => console.error('Error sending withdrawal approval email:', e));
-      }
+      return tx.withdrawal.findUnique({ where: { id } });
+    });
+
+    if (!updated) {
+      return res.status(409).json({ success: false, message: 'Withdrawal status changed; refresh and try again.' });
+    }
+
+    if (withdrawal.user) {
+      sendWithdrawalEmail({
+        user: withdrawal.user,
+        withdrawal: updated,
+        action: 'APPROVED'
+      }).catch(e => console.error('Error sending withdrawal approval email:', e));
     }
 
     return res.json({
@@ -1362,6 +1368,7 @@ router.post('/admin/withdrawals/:id/approve', async (req, res) => {
       withdrawal: updated
     });
   } catch (err) {
+    console.error('Approve withdrawal error:', err);
     return res.status(500).json({ success: false, message: 'Failed to approve withdrawal' });
   }
 });
@@ -1384,13 +1391,13 @@ router.post('/admin/withdrawals/:id/reject', async (req, res) => {
       return res.status(400).json({ success: false, message: 'Withdrawal is already approved' });
     }
 
-    const updated = await prisma.withdrawal.update({
-      where: { id },
-      data: { status: 'REJECTED' }
-    });
+    const updated = await prisma.$transaction(async (tx) => {
+      const transition = await tx.withdrawal.updateMany({
+        where: { id, status: 'PENDING' },
+        data: { status: 'REJECTED' }
+      });
+      if (transition.count !== 1) return null;
 
-    // Refund funds to user balance and profit balance
-    if (withdrawal.userId) {
       const field = getCurrencyField(withdrawal.currency);
       const updateData = {
         balance: { increment: withdrawal.amount },
@@ -1400,23 +1407,25 @@ router.post('/admin/withdrawals/:id/reject', async (req, res) => {
         updateData[field] = { increment: withdrawal.amount };
       }
 
-      await prisma.user.update({
+      await tx.user.update({
         where: { id: withdrawal.userId },
         data: updateData
       });
 
-      const existingTx = await prisma.transaction.findFirst({
+      const exactTx = await tx.transaction.findUnique({ where: { id: withdrawal.id } });
+      const matchingTxs = exactTx ? [] : await tx.transaction.findMany({
         where: {
-          OR: [
-            { id: withdrawal.id },
-            { userId: withdrawal.userId, amount: withdrawal.amount, status: 'PENDING', type: 'WITHDRAWAL' }
-          ]
+          userId: withdrawal.userId,
+          amount: withdrawal.amount,
+          status: 'PENDING',
+          type: 'WITHDRAWAL'
         },
-        orderBy: { createdAt: 'desc' }
+        take: 2
       });
+      const existingTx = exactTx || (matchingTxs.length === 1 ? matchingTxs[0] : null);
 
       if (existingTx) {
-        await prisma.transaction.update({
+        await tx.transaction.update({
           where: { id: existingTx.id },
           data: {
             status: 'REJECTED',
@@ -1424,8 +1433,9 @@ router.post('/admin/withdrawals/:id/reject', async (req, res) => {
           }
         });
       } else {
-        await prisma.transaction.create({
+        await tx.transaction.create({
           data: {
+            id: withdrawal.id,
             userId: withdrawal.userId,
             type: 'REFUND',
             amount: withdrawal.amount,
@@ -1435,14 +1445,19 @@ router.post('/admin/withdrawals/:id/reject', async (req, res) => {
         });
       }
 
-      // Send email notification to user asynchronously
-      if (withdrawal.user) {
-        sendWithdrawalEmail({
-          user: withdrawal.user,
-          withdrawal: updated,
-          action: 'REJECTED'
-        }).catch(e => console.error('Error sending withdrawal rejection email:', e));
-      }
+      return tx.withdrawal.findUnique({ where: { id } });
+    });
+
+    if (!updated) {
+      return res.status(409).json({ success: false, message: 'Withdrawal status changed; refresh and try again.' });
+    }
+
+    if (withdrawal.user) {
+      sendWithdrawalEmail({
+        user: withdrawal.user,
+        withdrawal: updated,
+        action: 'REJECTED'
+      }).catch(e => console.error('Error sending withdrawal rejection email:', e));
     }
 
     return res.json({
@@ -1451,6 +1466,7 @@ router.post('/admin/withdrawals/:id/reject', async (req, res) => {
       withdrawal: updated
     });
   } catch (err) {
+    console.error('Reject withdrawal error:', err);
     return res.status(500).json({ success: false, message: 'Failed to reject withdrawal' });
   }
 });
@@ -1972,14 +1988,6 @@ router.post(['/user/claim-gift-code', '/claim-gift-code'], async (req, res) => {
     const newUsedCount = foundCode.usedCount + 1;
     const newStatus = newUsedCount >= foundCode.maxUses ? 'EXHAUSTED' : 'ACTIVE';
 
-    const oldBal = parseFloat(authUser.balance || 0);
-    const oldProfit = parseFloat(authUser.profitBalance || 0);
-    const oldEarned = parseFloat(authUser.totalEarnings || 0);
-
-    const newBal = oldBal + rewardAmt;
-    const newProfit = oldProfit + rewardAmt;
-    const newEarned = oldEarned + rewardAmt;
-
     await prisma.$transaction([
       prisma.giftBonusClaim.create({
         data: {
@@ -1998,9 +2006,10 @@ router.post(['/user/claim-gift-code', '/claim-gift-code'], async (req, res) => {
       prisma.user.update({
         where: { id: authUser.id },
         data: {
-          balance: newBal,
-          profitBalance: newProfit,
-          totalEarnings: newEarned
+          balance: { increment: rewardAmt },
+          profitBalance: { increment: rewardAmt },
+          usdtTrc20Balance: { increment: rewardAmt },
+          totalEarnings: { increment: rewardAmt }
         }
       }),
       prisma.transaction.create({
