@@ -6,7 +6,14 @@ const round2 = (n) => Math.round((Number(n || 0) + Number.EPSILON) * 100) / 100;
 const differs = (a, b) => Math.abs(round2(a) - round2(b)) > 0.02;
 
 async function main() {
-  console.log(`\n=== DigitalXTrade Balance Audit (${APPLY ? 'APPLY MODE' : 'DRY-RUN MODE'}) ===\n`);
+  if (APPLY) {
+    console.error('Refusing to apply estimated balances: historical balance records do not reliably identify all credit/debit sources or currency wallets.');
+    console.error('No database changes were made. Reconcile affected accounts from verified transaction history before applying corrections.');
+    process.exitCode = 1;
+    return;
+  }
+
+  console.log('\n=== DigitalXTrade Balance Audit (ESTIMATE ONLY; NO WRITES) ===\n');
 
   const [users, plans] = await Promise.all([
     prisma.user.findMany({
@@ -28,7 +35,6 @@ async function main() {
   });
 
   let mismatchCount = 0;
-  let updatedCount = 0;
 
   for (const u of users) {
     const activeDeposits = u.deposits.filter((d) => d.status === 'APPROVED' || d.status === 'ACTIVE');
@@ -94,27 +100,6 @@ async function main() {
     };
     const curSubTotal = round2(curSub.btcBalance + curSub.usdtTrc20Balance + curSub.usdtBep20Balance + curSub.ltcBalance);
 
-    const expectedSub = { ...curSub };
-    if (differs(curSubTotal, expectedBalance)) {
-      if (expectedBalance <= 0) {
-        expectedSub.btcBalance = 0;
-        expectedSub.usdtTrc20Balance = 0;
-        expectedSub.usdtBep20Balance = 0;
-        expectedSub.ltcBalance = 0;
-      } else if (curSubTotal > 0) {
-        const ratio = expectedBalance / curSubTotal;
-        expectedSub.btcBalance = round2(curSub.btcBalance * ratio);
-        expectedSub.usdtBep20Balance = round2(curSub.usdtBep20Balance * ratio);
-        expectedSub.ltcBalance = round2(curSub.ltcBalance * ratio);
-        expectedSub.usdtTrc20Balance = Math.max(
-          0,
-          round2(expectedBalance - expectedSub.btcBalance - expectedSub.usdtBep20Balance - expectedSub.ltcBalance)
-        );
-      } else {
-        expectedSub.usdtTrc20Balance = expectedBalance;
-      }
-    }
-
     const hasMismatch =
       overSpentDeficit > 0.02 ||
       differs(u.stakedBalance, expectedStaked) ||
@@ -130,7 +115,7 @@ async function main() {
       console.log(`  depositBalance  : ${round2(u.depositBalance)} -> ${expectedDepositBalance}`);
       console.log(`  profitBalance   : ${round2(u.profitBalance)} -> ${expectedProfitBalance}`);
       console.log(`  balance         : ${round2(u.balance)} -> ${expectedBalance}`);
-      console.log(`  cryptoSubWallets: ${curSubTotal} -> ${expectedBalance} (TRC20: ${round2(curSub.usdtTrc20Balance)} -> ${expectedSub.usdtTrc20Balance}, BEP20: ${round2(curSub.usdtBep20Balance)} -> ${expectedSub.usdtBep20Balance}, BTC: ${round2(curSub.btcBalance)} -> ${expectedSub.btcBalance}, LTC: ${round2(curSub.ltcBalance)} -> ${expectedSub.ltcBalance})`);
+      console.log(`  cryptoSubWallets: current total ${curSubTotal}; estimated account total ${expectedBalance}. Per-currency corrections require verified ledger history.`);
 
       if (overSpentDeficit > 0.02) {
         console.log(`  [!] OVER-SPENT DEFICIT: $${overSpentDeficit.toFixed(2)} (reinvested/withdrew more than true funds)`);
@@ -142,30 +127,12 @@ async function main() {
         }
       }
 
-      if (APPLY) {
-        await prisma.user.update({
-          where: { id: u.id },
-          data: {
-            stakedBalance: expectedStaked,
-            depositBalance: expectedDepositBalance,
-            profitBalance: expectedProfitBalance,
-            balance: expectedBalance,
-            ...expectedSub,
-          },
-        });
-        updatedCount += 1;
-        console.log('  [UPDATED]');
-      }
       console.log('');
     }
   }
 
-  console.log(`Checked ${users.length} users. Mismatches found: ${mismatchCount}.`);
-  if (APPLY) {
-    console.log(`Updated ${updatedCount} users.`);
-  } else if (mismatchCount > 0) {
-    console.log('Run with --apply to write these corrected balances to PostgreSQL.');
-  }
+  console.log(`Checked ${users.length} users. Estimated mismatches found: ${mismatchCount}.`);
+  console.log('No database changes were made. Verify each balance against authoritative transaction history before remediation.');
 }
 
 main()
