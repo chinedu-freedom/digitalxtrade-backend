@@ -560,11 +560,32 @@ app.post('/api/withdraw', async (req, res) => {
       });
     }
 
-    // Deduct user balance strictly from profit balance and total balance
+    // Deduct user balance from profitBalance, balance, and matching crypto sub-wallet
+    const newProfitBal = Math.max(0, profitBal - numAmount);
+    const newTotalBal = Math.max(0, totalUserBal - numAmount);
     const dataToDecrement = {
-      balance: { decrement: numAmount },
-      profitBalance: { decrement: numAmount }
+      balance: newTotalBal,
+      profitBalance: newProfitBal
     };
+
+    let withdrawSubField = 'usdtTrc20Balance';
+    if (rawCurr === 'bitcoin' || rawCurr === 'btc') withdrawSubField = 'btcBalance';
+    else if (rawCurr === 'usdt_bep20' || rawCurr === 'usdt-bep20' || rawCurr.includes('bep20')) withdrawSubField = 'usdtBep20Balance';
+    else if (rawCurr === 'litecoin' || rawCurr === 'ltc') withdrawSubField = 'ltcBalance';
+
+    let subRemaining = numAmount;
+    const subOrder = [withdrawSubField, 'usdtTrc20Balance', 'btcBalance', 'usdtBep20Balance', 'ltcBalance'].filter(
+      (f, idx, arr) => arr.indexOf(f) === idx
+    );
+    for (const f of subOrder) {
+      if (subRemaining <= 0) break;
+      const curVal = Math.max(0, parseFloat(user[f] || 0));
+      if (curVal > 0) {
+        const take = Math.min(curVal, subRemaining);
+        dataToDecrement[f] = curVal - take;
+        subRemaining -= take;
+      }
+    }
 
     const updatedUser = await prisma.user.update({
       where: { id: user.id },

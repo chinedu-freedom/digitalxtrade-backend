@@ -1295,6 +1295,12 @@ router.post('/admin/withdrawals/:id/approve', async (req, res) => {
     if (!withdrawal) {
       return res.status(404).json({ success: false, message: 'Withdrawal not found' });
     }
+    if (withdrawal.status === 'APPROVED') {
+      return res.status(400).json({ success: false, message: 'Withdrawal is already approved' });
+    }
+    if (withdrawal.status === 'REJECTED') {
+      return res.status(400).json({ success: false, message: 'Withdrawal is already rejected' });
+    }
 
     const updated = await prisma.withdrawal.update({
       where: { id },
@@ -1370,6 +1376,12 @@ router.post('/admin/withdrawals/:id/reject', async (req, res) => {
     });
     if (!withdrawal) {
       return res.status(404).json({ success: false, message: 'Withdrawal not found' });
+    }
+    if (withdrawal.status === 'REJECTED') {
+      return res.status(400).json({ success: false, message: 'Withdrawal is already rejected' });
+    }
+    if (withdrawal.status === 'APPROVED') {
+      return res.status(400).json({ success: false, message: 'Withdrawal is already approved' });
     }
 
     const updated = await prisma.withdrawal.update({

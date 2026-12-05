@@ -86,20 +86,51 @@ async function main() {
     const expectedProfitBalance = Math.max(0, rawProfitBalance);
     const expectedBalance = round2(expectedDepositBalance + expectedProfitBalance);
 
+    const curSub = {
+      btcBalance: Math.max(0, Number(u.btcBalance || 0)),
+      usdtTrc20Balance: Math.max(0, Number(u.usdtTrc20Balance || 0)),
+      usdtBep20Balance: Math.max(0, Number(u.usdtBep20Balance || 0)),
+      ltcBalance: Math.max(0, Number(u.ltcBalance || 0)),
+    };
+    const curSubTotal = round2(curSub.btcBalance + curSub.usdtTrc20Balance + curSub.usdtBep20Balance + curSub.ltcBalance);
+
+    const expectedSub = { ...curSub };
+    if (differs(curSubTotal, expectedBalance)) {
+      if (expectedBalance <= 0) {
+        expectedSub.btcBalance = 0;
+        expectedSub.usdtTrc20Balance = 0;
+        expectedSub.usdtBep20Balance = 0;
+        expectedSub.ltcBalance = 0;
+      } else if (curSubTotal > 0) {
+        const ratio = expectedBalance / curSubTotal;
+        expectedSub.btcBalance = round2(curSub.btcBalance * ratio);
+        expectedSub.usdtBep20Balance = round2(curSub.usdtBep20Balance * ratio);
+        expectedSub.ltcBalance = round2(curSub.ltcBalance * ratio);
+        expectedSub.usdtTrc20Balance = Math.max(
+          0,
+          round2(expectedBalance - expectedSub.btcBalance - expectedSub.usdtBep20Balance - expectedSub.ltcBalance)
+        );
+      } else {
+        expectedSub.usdtTrc20Balance = expectedBalance;
+      }
+    }
+
     const hasMismatch =
       overSpentDeficit > 0.02 ||
       differs(u.stakedBalance, expectedStaked) ||
       differs(u.depositBalance, expectedDepositBalance) ||
       differs(u.profitBalance, expectedProfitBalance) ||
-      differs(u.balance, expectedBalance);
+      differs(u.balance, expectedBalance) ||
+      differs(curSubTotal, expectedBalance);
 
     if (hasMismatch) {
       mismatchCount += 1;
       console.log(`User: ${u.email} (${u.username || u.id})`);
-      console.log(`  stakedBalance : ${round2(u.stakedBalance)} -> ${expectedStaked}`);
-      console.log(`  depositBalance: ${round2(u.depositBalance)} -> ${expectedDepositBalance}`);
-      console.log(`  profitBalance : ${round2(u.profitBalance)} -> ${expectedProfitBalance}`);
-      console.log(`  balance       : ${round2(u.balance)} -> ${expectedBalance}`);
+      console.log(`  stakedBalance   : ${round2(u.stakedBalance)} -> ${expectedStaked}`);
+      console.log(`  depositBalance  : ${round2(u.depositBalance)} -> ${expectedDepositBalance}`);
+      console.log(`  profitBalance   : ${round2(u.profitBalance)} -> ${expectedProfitBalance}`);
+      console.log(`  balance         : ${round2(u.balance)} -> ${expectedBalance}`);
+      console.log(`  cryptoSubWallets: ${curSubTotal} -> ${expectedBalance} (TRC20: ${round2(curSub.usdtTrc20Balance)} -> ${expectedSub.usdtTrc20Balance}, BEP20: ${round2(curSub.usdtBep20Balance)} -> ${expectedSub.usdtBep20Balance}, BTC: ${round2(curSub.btcBalance)} -> ${expectedSub.btcBalance}, LTC: ${round2(curSub.ltcBalance)} -> ${expectedSub.ltcBalance})`);
 
       if (overSpentDeficit > 0.02) {
         console.log(`  [!] OVER-SPENT DEFICIT: $${overSpentDeficit.toFixed(2)} (reinvested/withdrew more than true funds)`);
@@ -119,6 +150,7 @@ async function main() {
             depositBalance: expectedDepositBalance,
             profitBalance: expectedProfitBalance,
             balance: expectedBalance,
+            ...expectedSub,
           },
         });
         updatedCount += 1;
