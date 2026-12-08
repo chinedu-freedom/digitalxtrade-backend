@@ -1,6 +1,7 @@
 
 
 import { PrismaClient } from '@prisma/client';
+import { getCurrencyBalanceField as resolveCurrencyField } from '../lib/balances.js';
 
 const prisma = new PrismaClient();
 
@@ -325,10 +326,10 @@ async function finalizeCompletedInvestment(deposit, user, plan, capitalReturn, s
       stakedBalance: Math.max(0, currentStaked - depositAmount),
     };
 
-    // Capital / Principal Return handling
+    // Capital / Principal Return handling (unified balance: returned capital is available & withdrawable)
     if (capitalReturn) {
       stats.capitalReturned += depositAmount;
-      userUpdate.depositBalance = {
+      userUpdate.profitBalance = {
         increment: depositAmount,
       };
       userUpdate.balance = {
@@ -385,13 +386,7 @@ async function finalizeCompletedInvestment(deposit, user, plan, capitalReturn, s
 }
 
 function getCurrencyBalanceField(currency) {
-  if (!currency) return null;
-  const c = currency.toLowerCase();
-  if (c.includes('btc') || c.includes('bitcoin')) return 'btcBalance';
-  if (c.includes('trc20')) return 'usdtTrc20Balance';
-  if (c.includes('bep20')) return 'usdtBep20Balance';
-  if (c.includes('ltc') || c.includes('litecoin')) return 'ltcBalance';
-  return null;
+  return resolveCurrencyField(currency);
 }
 
 let cronIntervalId = null;

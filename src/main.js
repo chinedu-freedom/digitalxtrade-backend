@@ -16,6 +16,13 @@ import {
 import { ensureDatabaseBootstrapped } from './lib/bootstrap.js';
 import { sendDepositEmail, sendWithdrawalEmail, sendReferralCommissionEmail } from './services/emailService.js';
 import { distributeReferralCommissions } from './services/referralService.js';
+import {
+  CRYPTO_BALANCE_FIELDS,
+  getCurrencyBalanceField,
+  getUnifiedBalanceBreakdown,
+  hasUserInvested,
+  roundCents
+} from './lib/balances.js';
 
 dotenv.config();
 
@@ -254,17 +261,14 @@ app.post('/api/security/2fa/disable', async (req, res) => {
 app.get('/api/withdraw', async (req, res) => {
   try {
     const user = await getAuthUser(req);
-    const totalUserBal = user ? parseFloat(user.balance || 0) : 0.00;
+    const unified = getUnifiedBalanceBreakdown(user);
+    const invested = hasUserInvested(user);
 
-    let btcBal = user ? parseFloat(user.btcBalance || 0) : 0.00;
-    let trcBal = user ? parseFloat(user.usdtTrc20Balance || 0) : 0.00;
-    let bepBal = user ? parseFloat(user.usdtBep20Balance || 0) : 0.00;
-    let ltcBal = user ? parseFloat(user.ltcBalance || 0) : 0.00;
-
-    // Fallback if legacy account credited funds to main balance directly
-    if (btcBal + trcBal + bepBal + ltcBal === 0 && totalUserBal > 0) {
-      trcBal = totalUserBal;
-    }
+    const btcBal = invested ? unified.btcBalance : 0.00;
+    const trcBal = invested ? unified.usdtTrc20Balance : 0.00;
+    const bepBal = invested ? unified.usdtBep20Balance : 0.00;
+    const ltcBal = invested ? unified.ltcBalance : 0.00;
+    const withdrawableBal = invested ? unified.totalBalance : 0.00;
 
     const getPendingForCurrency = (currencyMatchList) => {
       if (!user || !user.withdrawals) return 0.00;
@@ -336,16 +340,15 @@ app.get('/api/withdraw', async (req, res) => {
       }
     ];
 
-    const userProfitBal = user ? parseFloat(user.profitBalance || 0) : 0.00;
-    const userDepositBal = user ? parseFloat(user.depositBalance || 0) : 0.00;
-
     return res.json({
       success: true,
       data: {
-        accountBalance: userProfitBal,
-        profitBalance: userProfitBal,
-        depositBalance: userDepositBal,
-        totalBalance: totalUserBal,
+        accountBalance: withdrawableBal,
+        withdrawableBalance: withdrawableBal,
+        profitBalance: withdrawableBal,
+        depositBalance: 0,
+        totalBalance: unified.totalBalance,
+        hasInvested: invested,
         pendingWithdrawals: totalPendingSum,
         maxDailyWithdraw: user ? (user.maxDailyWithdraw !== null && user.maxDailyWithdraw !== undefined ? parseFloat(user.maxDailyWithdraw) : maxPayoutConfig) : maxPayoutConfig,
         minPayout: minPayoutConfig,
@@ -398,13 +401,9 @@ app.post(['/api/user/deposits/:id/cancel', '/api/investments/:id/cancel', '/api/
     const refundAmount = origAmount * 0.50;
 
     // Determine user's target wallet balance field based on currency
-    const curr = (deposit.currency || '').toUpperCase();
-    let walletField = 'usdtTrc20Balance';
-    if (curr.includes('BTC') || curr.includes('BITCOIN')) walletField = 'btcBalance';
-    else if (curr.includes('BEP20')) walletField = 'usdtBep20Balance';
-    else if (curr.includes('LTC') || curr.includes('LITECOIN')) walletField = 'ltcBalance';
+    const walletField = getCurrencyBalanceField(deposit.currency);
 
-    // Update User balances: +50% refund to main balance & crypto balance, -100% from staked balance
+    // Update User balances: +50% refund to unified balance & crypto balance, -100% from staked balance
     const currentStaked = parseFloat(user.stakedBalance || 0);
     const stakeDecrement = Math.min(origAmount, currentStaked);
 
@@ -412,6 +411,7 @@ app.post(['/api/user/deposits/:id/cancel', '/api/investments/:id/cancel', '/api/
       where: { id: deposit.userId },
       data: {
         balance: { increment: refundAmount },
+        profitBalance: { increment: refundAmount },
         [walletField]: { increment: refundAmount },
         stakedBalance: { decrement: stakeDecrement }
       }
@@ -473,20 +473,37 @@ app.post('/api/withdraw', async (req, res) => {
         return res.status(400).json({ success: false, message: 'Please enter a valid withdrawal amount.' });
       }
 
-      const profitBal = parseFloat(user.profitBalance || user.profit_balance || 0);
-      const totalUserBal = parseFloat(user.balance || 0);
-
-      // Withdrawals are strictly allowed only from profit balance
-      let availableWalletBal = profitBal;
-      // Fallback if legacy account had funds directly on balance without deposit sub-wallets
-      if (profitBal === 0 && totalUserBal > 0 && parseFloat(user.depositBalance || 0) === 0) {
-        availableWalletBal = totalUserBal;
-      }
-
-      if (numAmount > availableWalletBal) {
+      if (!hasUserInvested(user)) {
         return res.status(400).json({
           success: false,
-          message: `Insufficient Withdrawable Profit Balance ($${availableWalletBal.toFixed(2)}). Withdrawals are only processed from your profit earnings. You requested $${numAmount.toFixed(2)}.`
+          message: 'Withdrawals require at least one active or completed investment on the platform. Please make an investment first.'
+        });
+      }
+
+      const unified = getUnifiedBalanceBreakdown(user);
+      const rawCurr = String(currencyId || currency || '').toLowerCase().trim();
+      const withdrawSubField = getCurrencyBalanceField(rawCurr);
+      const selectedCoinAvailable = unified[withdrawSubField] || 0;
+      const currencyDisplayName =
+        withdrawSubField === 'btcBalance'
+          ? 'Bitcoin'
+          : withdrawSubField === 'usdtBep20Balance'
+            ? 'USDT (BEP20)'
+            : withdrawSubField === 'ltcBalance'
+              ? 'Litecoin'
+              : 'USDT (TRC20)';
+
+      if (numAmount > selectedCoinAvailable) {
+        return res.status(400).json({
+          success: false,
+          message: `Insufficient ${currencyDisplayName} withdrawable balance ($${selectedCoinAvailable.toFixed(2)}). You requested $${numAmount.toFixed(2)}.`
+        });
+      }
+
+      if (numAmount > unified.totalBalance) {
+        return res.status(400).json({
+          success: false,
+          message: `Insufficient withdrawable balance ($${unified.totalBalance.toFixed(2)}). You requested $${numAmount.toFixed(2)}.`
         });
       }
 
@@ -544,7 +561,6 @@ app.post('/api/withdraw', async (req, res) => {
     }
 
     // Determine target wallet address
-    const rawCurr = String(currencyId || currency || '').toLowerCase().trim();
     let targetAddress = String(address ?? walletAddress ?? wallet_address ?? accountId ?? account_id ?? destination ?? '').trim();
     if (!targetAddress) {
       if (rawCurr === 'bitcoin' || rawCurr === 'btc') targetAddress = user.bitcoinAddress;
@@ -560,39 +576,17 @@ app.post('/api/withdraw', async (req, res) => {
       });
     }
 
-    // Deduct user balance from profitBalance, balance, and matching crypto sub-wallet
-    const newProfitBal = Math.max(0, profitBal - numAmount);
-    const newTotalBal = Math.max(0, totalUserBal - numAmount);
+    // Deduct user balance strictly from the selected crypto sub-wallet and keep unified balance in sync
+    const newTotalBal = roundCents(Math.max(0, unified.totalBalance - numAmount));
     const dataToDecrement = {
       balance: newTotalBal,
-      profitBalance: newProfitBal
+      profitBalance: newTotalBal,
+      depositBalance: 0
     };
-
-    let withdrawSubField = 'usdtTrc20Balance';
-    if (rawCurr === 'bitcoin' || rawCurr === 'btc') withdrawSubField = 'btcBalance';
-    else if (rawCurr === 'usdt_bep20' || rawCurr === 'usdt-bep20' || rawCurr.includes('bep20')) withdrawSubField = 'usdtBep20Balance';
-    else if (rawCurr === 'litecoin' || rawCurr === 'ltc') withdrawSubField = 'ltcBalance';
-
-    let subRemaining = numAmount;
-    const subOrder = [withdrawSubField, 'usdtTrc20Balance', 'btcBalance', 'usdtBep20Balance', 'ltcBalance'].filter(
-      (f, idx, arr) => arr.indexOf(f) === idx
-    );
-    for (const f of subOrder) {
-      if (subRemaining <= 0) break;
-      const curVal = Math.max(0, parseFloat(user[f] || 0));
-      if (curVal > 0) {
-        const take = Math.min(curVal, subRemaining);
-        dataToDecrement[f] = curVal - take;
-        subRemaining -= take;
-      }
+    for (const f of CRYPTO_BALANCE_FIELDS) {
+      dataToDecrement[f] = unified[f];
     }
-
-    if (subRemaining > 0.000001) {
-      return res.status(409).json({
-        success: false,
-        message: 'Your crypto wallet balances need reconciliation before this withdrawal can be submitted. Please contact support.'
-      });
-    }
+    dataToDecrement[withdrawSubField] = roundCents(Math.max(0, selectedCoinAvailable - numAmount));
 
     const currencyName = (rawCurr === 'bitcoin' || rawCurr === 'btc')
       ? 'BTC'
@@ -642,8 +636,8 @@ app.post('/api/withdraw', async (req, res) => {
           type: 'WITHDRAWAL',
           amount: numAmount,
           description: charge > 0
-            ? `Profit balance withdrawal of $${numAmount.toFixed(2)} (Fee: $${charge.toFixed(2)} [${chargePercent}%], Net: $${netAmount.toFixed(2)}) to ${targetAddress} (${currencyName})`
-            : `Profit balance withdrawal of $${numAmount.toFixed(2)} to ${targetAddress} (${currencyName})`,
+            ? `Account balance withdrawal of $${numAmount.toFixed(2)} (Fee: $${charge.toFixed(2)} [${chargePercent}%], Net: $${netAmount.toFixed(2)}) to ${targetAddress} (${currencyName})`
+            : `Account balance withdrawal of $${numAmount.toFixed(2)} to ${targetAddress} (${currencyName})`,
           status: 'PENDING',
         },
       });
@@ -713,25 +707,14 @@ app.post('/api/withdraw/account', async (req, res) => {
 app.get('/api/deposit/plans', async (req, res) => {
   try {
     const user = await getAuthUser(req);
-    const userBalance = user ? parseFloat(user.balance || 0) : 0.00;
-    const userProfit = user ? parseFloat(user.profitBalance || user.profit_balance || 0) : 0.00;
-    const userDeposit = user ? parseFloat(user.depositBalance || user.deposit_balance || 0) : 0.00;
-    const totalAvailable = Math.max(userBalance, userProfit + userDeposit);
-
-    let btcBal = user ? parseFloat(user.btcBalance || 0) : 0.00;
-    let trcBal = user ? parseFloat(user.usdtTrc20Balance || 0) : 0.00;
-    let bepBal = user ? parseFloat(user.usdtBep20Balance || 0) : 0.00;
-    let ltcBal = user ? parseFloat(user.ltcBalance || 0) : 0.00;
-
-    if (btcBal + trcBal + bepBal + ltcBal === 0 && totalAvailable > 0) {
-      trcBal = totalAvailable;
-    }
+    const unified = getUnifiedBalanceBreakdown(user);
+    const totalAvailable = unified.totalBalance;
 
     const userBalances = {
-      bitcoin: btcBal,
-      usdt_trc20: trcBal,
-      usdt_bep20: bepBal,
-      litecoin: ltcBal
+      bitcoin: unified.btcBalance,
+      usdt_trc20: unified.usdtTrc20Balance,
+      usdt_bep20: unified.usdtBep20Balance,
+      litecoin: unified.ltcBalance
     };
 
     const dbPlans = await prisma.investmentPlan.findMany({
@@ -834,105 +817,86 @@ app.post(['/api/deposit', '/api/deposits'], async (req, res) => {
     const activeWallets = await getActiveCompanyWallets(prisma);
     const walletInfo = activeWallets[selectedProcId] || activeWallets.bitcoin;
 
-    // Direct spend from account balance
+    // Direct spend from unified crypto balance
     if (paymentMethod === 'balance') {
-      let currencyBalanceField = null;
-      let currencyLabel = 'Account';
-      if (selectedProcId === 'bitcoin' || selectedProcId === 'btc') {
-        currencyBalanceField = 'btcBalance';
-        currencyLabel = 'Bitcoin';
-      } else if (selectedProcId === 'usdt_trc20' || selectedProcId === 'usdt-trc20') {
-        currencyBalanceField = 'usdtTrc20Balance';
-        currencyLabel = 'USDT (TRC20)';
-      } else if (selectedProcId === 'usdt_bep20' || selectedProcId === 'usdt-bep20') {
-        currencyBalanceField = 'usdtBep20Balance';
-        currencyLabel = 'USDT (BEP20)';
-      } else if (selectedProcId === 'litecoin' || selectedProcId === 'ltc') {
-        currencyBalanceField = 'ltcBalance';
-        currencyLabel = 'Litecoin';
-      }
+      const currencyBalanceField = getCurrencyBalanceField(selectedProcId);
+      let currencyLabel = 'USDT (TRC20)';
+      if (currencyBalanceField === 'btcBalance') currencyLabel = 'Bitcoin';
+      else if (currencyBalanceField === 'usdtBep20Balance') currencyLabel = 'USDT (BEP20)';
+      else if (currencyBalanceField === 'ltcBalance') currencyLabel = 'Litecoin';
 
-      const specificBal = currencyBalanceField ? parseFloat(user[currencyBalanceField] || 0) : 0;
-      const totalUserBal = parseFloat(user.balance || 0);
-      const userDeposit = parseFloat(user.depositBalance || user.deposit_balance || 0);
-      const userProfit = parseFloat(user.profitBalance || user.profit_balance || 0);
-      const totalAvailable = Math.max(specificBal, totalUserBal, userDeposit + userProfit);
+      const unified = getUnifiedBalanceBreakdown(user);
+      const specificBal = unified[currencyBalanceField] || 0;
 
-      if (totalAvailable < numAmount) {
+      if (specificBal < numAmount || unified.totalBalance < numAmount) {
         return res.status(400).json({
           success: false,
-          message: `Insufficient balance ($${totalAvailable.toFixed(2)}). You requested $${numAmount.toFixed(2)}. Please choose the Crypto Topup option or select a currency with sufficient funds.`
+          message: `Insufficient ${currencyLabel} balance ($${specificBal.toFixed(2)}). You requested $${numAmount.toFixed(2)}. Please choose Crypto Topup or select a currency with sufficient funds.`
         });
       }
 
-      // Deduct from specific currency balance (and any remaining across other sub-wallets) + deposit/profit/total balance
+      const newTotalBal = roundCents(Math.max(0, unified.totalBalance - numAmount));
       const updateData = {
         stakedBalance: { increment: numAmount },
-        totalDeposits: { increment: numAmount }
+        totalDeposits: { increment: numAmount },
+        depositBalance: 0,
+        profitBalance: newTotalBal,
+        balance: newTotalBal
       };
-
-      let subRemaining = numAmount;
-      const subWalletOrder = [
-        currencyBalanceField,
-        'usdtTrc20Balance',
-        'btcBalance',
-        'usdtBep20Balance',
-        'ltcBalance'
-      ].filter((f, idx, arr) => f && arr.indexOf(f) === idx);
-
-      for (const field of subWalletOrder) {
-        if (subRemaining <= 0) break;
-        const curVal = Math.max(0, parseFloat(user[field] || 0));
-        if (curVal > 0) {
-          const take = Math.min(curVal, subRemaining);
-          updateData[field] = curVal - take;
-          subRemaining -= take;
-        }
+      for (const field of CRYPTO_BALANCE_FIELDS) {
+        updateData[field] = unified[field];
       }
+      updateData[currencyBalanceField] = roundCents(Math.max(0, specificBal - numAmount));
 
-      // Exact deduction logic:
-      // 1. Take up to userDeposit from Deposit Balance
-      // 2. Take remaining from Profit Balance (if userDeposit is 0, full amount is deducted from profit)
-      const depositDeduct = Math.min(userDeposit, numAmount);
-      const profitDeduct = Math.max(0, numAmount - depositDeduct);
+      const { updatedUser, depositOrder } = await prisma.$transaction(async (tx) => {
+        const debit = await tx.user.updateMany({
+          where: {
+            id: user.id,
+            balance: user.balance,
+            depositBalance: user.depositBalance,
+            profitBalance: user.profitBalance,
+            btcBalance: user.btcBalance,
+            usdtTrc20Balance: user.usdtTrc20Balance,
+            usdtBep20Balance: user.usdtBep20Balance,
+            ltcBalance: user.ltcBalance,
+          },
+          data: updateData,
+        });
+        if (debit.count !== 1) return { updatedUser: null, depositOrder: null };
 
-      const newDepositBal = Math.max(0, userDeposit - depositDeduct);
-      const newProfitBal = Math.max(0, userProfit - profitDeduct);
-      const newTotalBal = newDepositBal + newProfitBal;
+        const refreshed = await tx.user.findUnique({ where: { id: user.id } });
+        const createdOrder = await tx.deposit.create({
+          data: {
+            userId: user.id,
+            planId: plan.id,
+            planName: plan.name,
+            amount: numAmount,
+            currency: walletInfo.name,
+            paymentMethod: 'balance',
+            walletAddress: 'Account Balance',
+            status: 'APPROVED'
+          }
+        });
 
-      updateData.depositBalance = newDepositBal;
-      updateData.profitBalance = newProfitBal;
-      updateData.balance = newTotalBal;
+        await tx.transaction.create({
+          data: {
+            userId: user.id,
+            type: 'STAKE',
+            amount: numAmount,
+            description: `Plan ${plan.name} activated directly from account balance (${walletInfo.name})`,
+            status: 'COMPLETED'
+          }
+        });
 
-      const updatedUser = await prisma.user.update({
-        where: { id: user.id },
-        data: updateData
+        return { updatedUser: refreshed, depositOrder: createdOrder };
       });
 
-      // Create persistent Deposit record in PostgreSQL
-      const depositOrder = await prisma.deposit.create({
-        data: {
-          userId: user.id,
-          planId: plan.id,
-          planName: plan.name,
-          amount: numAmount,
-          currency: walletInfo.name,
-          paymentMethod: 'balance',
-          walletAddress: 'Account Balance',
-          status: 'APPROVED'
-        }
-      });
-
-      // Create persistent Transaction record
-      await prisma.transaction.create({
-        data: {
-          userId: user.id,
-          type: 'STAKE',
-          amount: numAmount,
-          description: `Plan ${plan.name} activated directly from account balance`,
-          status: 'COMPLETED'
-        }
-      });
+      if (!updatedUser || !depositOrder) {
+        return res.status(409).json({
+          success: false,
+          message: 'Your balance changed while processing this investment. Please refresh and try again.'
+        });
+      }
 
       // Send deposit email notification asynchronously
       sendDepositEmail({
@@ -946,7 +910,8 @@ app.post(['/api/deposit', '/api/deposits'], async (req, res) => {
         userId: user.id,
         depositAmount: numAmount,
         depositUser: user,
-        source: 'plan investment'
+        source: 'plan investment',
+        currency: walletInfo.name
       }).catch(e => console.error('Error distributing referral commission on plan activation:', e));
 
       return res.json({
@@ -964,6 +929,7 @@ app.post(['/api/deposit', '/api/deposits'], async (req, res) => {
           usdtTrc20Balance: Number(updatedUser.usdtTrc20Balance || 0),
           usdtBep20Balance: Number(updatedUser.usdtBep20Balance || 0),
           ltcBalance: Number(updatedUser.ltcBalance || 0),
+          hasInvested: true,
           stakedBalance: Number(updatedUser.stakedBalance || 0),
           totalDeposits: Number(updatedUser.totalDeposits || 0),
         },
@@ -1161,15 +1127,6 @@ app.all(['/api/oxapay-webhook', '/oxapay-webhook'], async (req, res) => {
       }
 
       if (deposit && deposit.status !== 'APPROVED') {
-        const depositCurrency = String(deposit.currency || '').toUpperCase();
-        const depositWalletField = depositCurrency.includes('BTC') || depositCurrency.includes('BITCOIN')
-          ? 'btcBalance'
-          : depositCurrency.includes('BEP')
-            ? 'usdtBep20Balance'
-            : depositCurrency.includes('LTC') || depositCurrency.includes('LITECOIN')
-              ? 'ltcBalance'
-              : 'usdtTrc20Balance';
-
         const credited = await prisma.$transaction(async (tx) => {
           const transition = await tx.deposit.updateMany({
             where: { id: deposit.id, status: 'PENDING' },
@@ -1180,8 +1137,7 @@ app.all(['/api/oxapay-webhook', '/oxapay-webhook'], async (req, res) => {
           await tx.user.update({
             where: { id: deposit.userId },
             data: {
-              balance: { increment: deposit.amount },
-              [depositWalletField]: { increment: deposit.amount },
+              stakedBalance: { increment: deposit.amount },
               totalDeposits: { increment: deposit.amount }
             }
           });
@@ -1241,7 +1197,8 @@ app.all(['/api/oxapay-webhook', '/oxapay-webhook'], async (req, res) => {
                   userId: depositUser.id,
                   depositAmount: deposit.amount,
                   depositUser,
-                  source: 'crypto deposit'
+                  source: 'crypto deposit',
+                  currency: deposit.currency
                 });
               } catch (refErr) {
                 console.error('Error processing referral commission on OxaPay deposit:', refErr);
@@ -1474,6 +1431,9 @@ app.get('/api/user/dashboard', async (req, res) => {
       createdAt: t.createdAt
     }));
 
+    const unified = getUnifiedBalanceBreakdown(activeUser);
+    const invested = hasUserInvested(activeUser);
+
     return res.json({
       success: true,
       user: {
@@ -1481,15 +1441,16 @@ app.get('/api/user/dashboard', async (req, res) => {
         email: activeUser.email,
         username: activeUser.username,
         fullName: activeUser.fullName,
-        balance: parseFloat(activeUser.balance || 0),
-        depositBalance: parseFloat(activeUser.depositBalance || 0),
-        deposit_balance: parseFloat(activeUser.depositBalance || 0),
-        profitBalance: parseFloat(activeUser.profitBalance || 0),
-        profit_balance: parseFloat(activeUser.profitBalance || 0),
-        btcBalance: parseFloat(activeUser.btcBalance || 0),
-        usdtTrc20Balance: parseFloat(activeUser.usdtTrc20Balance || 0),
-        usdtBep20Balance: parseFloat(activeUser.usdtBep20Balance || 0),
-        ltcBalance: parseFloat(activeUser.ltcBalance || 0),
+        balance: unified.totalBalance,
+        depositBalance: 0,
+        deposit_balance: 0,
+        profitBalance: unified.totalBalance,
+        profit_balance: unified.totalBalance,
+        btcBalance: unified.btcBalance,
+        usdtTrc20Balance: unified.usdtTrc20Balance,
+        usdtBep20Balance: unified.usdtBep20Balance,
+        ltcBalance: unified.ltcBalance,
+        hasInvested: invested,
         stakedBalance: parseFloat(activeUser.stakedBalance || 0),
         adminNote: activeUser.adminNote || '',
         admin_note: activeUser.adminNote || '',
@@ -1498,15 +1459,16 @@ app.get('/api/user/dashboard', async (req, res) => {
         createdAt: activeUser.createdAt
       },
       data: {
-        balance: parseFloat(activeUser.balance || 0),
-        depositBalance: parseFloat(activeUser.depositBalance || 0),
-        deposit_balance: parseFloat(activeUser.depositBalance || 0),
-        profitBalance: parseFloat(activeUser.profitBalance || 0),
-        profit_balance: parseFloat(activeUser.profitBalance || 0),
-        btcBalance: parseFloat(activeUser.btcBalance || 0),
-        usdtTrc20Balance: parseFloat(activeUser.usdtTrc20Balance || 0),
-        usdtBep20Balance: parseFloat(activeUser.usdtBep20Balance || 0),
-        ltcBalance: parseFloat(activeUser.ltcBalance || 0),
+        balance: unified.totalBalance,
+        depositBalance: 0,
+        deposit_balance: 0,
+        profitBalance: unified.totalBalance,
+        profit_balance: unified.totalBalance,
+        btcBalance: unified.btcBalance,
+        usdtTrc20Balance: unified.usdtTrc20Balance,
+        usdtBep20Balance: unified.usdtBep20Balance,
+        ltcBalance: unified.ltcBalance,
+        hasInvested: invested,
         stakedBalance: parseFloat(activeUser.stakedBalance || 0),
         adminNote: activeUser.adminNote || '',
         admin_note: activeUser.adminNote || '',

@@ -1,5 +1,6 @@
 import prisma from '../lib/prisma.js';
 import { sendReferralCommissionEmail } from './emailService.js';
+import { getCurrencyBalanceField } from '../lib/balances.js';
 
 const DEFAULT_LEVELS = [
   { level: 1, percent: 6.00 },
@@ -92,7 +93,7 @@ export async function saveReferralSettings({ enabled, levels }) {
  * Multi-Tier (Up to 3 levels) Referral Commission Engine
  * Executes across deposit confirmations (manual & crypto gateway) and plan activations.
  */
-export async function distributeReferralCommissions({ userId, depositAmount, depositUser, source = 'deposit' }) {
+export async function distributeReferralCommissions({ userId, depositAmount, depositUser, source = 'deposit', currency = '' }) {
   try {
     const numAmount = parseFloat(depositAmount || 0);
     if (isNaN(numAmount) || numAmount <= 0) return [];
@@ -144,6 +145,7 @@ export async function distributeReferralCommissions({ userId, depositAmount, dep
         const commissionAmount = numAmount * (percent / 100);
 
         if (commissionAmount > 0) {
+          const coinField = getCurrencyBalanceField(currency);
           const txDesc = `Level ${levelNum} (${percent.toFixed(2)}%) Referral Commission from ${refereeName}'s ${source} of $${numAmount.toFixed(2)}`;
           await prisma.$transaction(async (tx) => {
             await tx.user.update({
@@ -151,7 +153,7 @@ export async function distributeReferralCommissions({ userId, depositAmount, dep
               data: {
                 balance: { increment: commissionAmount },
                 profitBalance: { increment: commissionAmount },
-                usdtTrc20Balance: { increment: commissionAmount },
+                [coinField]: { increment: commissionAmount },
                 referralCommissions: { increment: commissionAmount }
               }
             });

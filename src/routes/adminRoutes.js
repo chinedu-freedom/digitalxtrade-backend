@@ -12,6 +12,7 @@ import {
 import { sendDepositEmail, sendWithdrawalEmail, sendReferralCommissionEmail } from '../services/emailService.js';
 import { getReferralSettings, saveReferralSettings, distributeReferralCommissions } from '../services/referralService.js';
 import { extractWalletUpdates, formatUserWallets } from '../lib/walletFields.js';
+import { getUnifiedBalanceBreakdown, roundCents, CRYPTO_BALANCE_FIELDS } from '../lib/balances.js';
 
 const router = express.Router();
 const JWT_SECRET = process.env.JWT_SECRET || 'digital-project-secret-key-2026';
@@ -70,10 +71,11 @@ const formatUser = (user) => {
       ]
       : [];
 
-  const btcBal = Number(user.btcBalance || 0);
-  const usdtTrcBal = Number(user.usdtTrc20Balance || 0);
-  const usdtBepBal = Number(user.usdtBep20Balance || 0);
-  const ltcBal = Number(user.ltcBalance || 0);
+  const unified = getUnifiedBalanceBreakdown(user);
+  const btcBal = unified.btcBalance;
+  const usdtTrcBal = unified.usdtTrc20Balance;
+  const usdtBepBal = unified.usdtBep20Balance;
+  const ltcBal = unified.ltcBalance;
 
   return {
     id: user.id,
@@ -82,13 +84,13 @@ const formatUser = (user) => {
     fullName: user.fullName || user.username || 'User',
     full_name: user.fullName || user.username || 'User',
     role: user.role,
-    balance: userBalance,
-    depositBalance: parseFloat(user.depositBalance || 0),
-    deposit_balance: parseFloat(user.depositBalance || 0),
-    profitBalance: parseFloat(user.profitBalance || 0),
-    profit_balance: parseFloat(user.profitBalance || 0),
-    wallet_balance: userBalance,
-    main_balance: userBalance,
+    balance: unified.totalBalance,
+    depositBalance: 0,
+    deposit_balance: 0,
+    profitBalance: unified.totalBalance,
+    profit_balance: unified.totalBalance,
+    wallet_balance: unified.totalBalance,
+    main_balance: unified.totalBalance,
     staked_balance: stakedBal,
     assets: stakedBal,
     btc_balance: btcBal,
@@ -659,58 +661,33 @@ router.post(['/admin/users/balance', '/admin/users/:id/balance', '/users/balance
       targetField = 'usdtTrc20Balance';
     }
 
-    const currentVal = Number(user[targetField] || 0);
-    const newVal = isCredit ? currentVal + numAmt : Math.max(0, currentVal - numAmt);
-    updateData[targetField] = newVal;
+    if (targetField === 'stakedBalance') {
+      const currentVal = Number(user.stakedBalance || 0);
+      updateData.stakedBalance = isCredit ? roundCents(currentVal + numAmt) : roundCents(Math.max(0, currentVal - numAmt));
+    } else {
+      const unified = getUnifiedBalanceBreakdown(user);
+      const currentCoinVal = unified[targetField] || 0;
 
-    if (targetField !== 'stakedBalance') {
-      const curDepositBal = Number(user.depositBalance || 0);
-      const curProfitBal = Number(user.profitBalance || 0);
-      const isProfitWallet = lowWallet.includes('profit');
-
-      if (isCredit) {
-        const newDepositBal = isProfitWallet ? curDepositBal : curDepositBal + numAmt;
-        const newProfitBal = isProfitWallet ? curProfitBal + numAmt : curProfitBal;
-        updateData.depositBalance = newDepositBal;
-        updateData.profitBalance = newProfitBal;
-        updateData.balance = newDepositBal + newProfitBal;
-      } else {
-        let remaining = numAmt;
-        let newDepositBal = curDepositBal;
-        let newProfitBal = curProfitBal;
-
-        if (isProfitWallet) {
-          const fromProfit = Math.min(newProfitBal, remaining);
-          newProfitBal -= fromProfit;
-          remaining -= fromProfit;
-          const fromDeposit = Math.min(newDepositBal, remaining);
-          newDepositBal -= fromDeposit;
-        } else {
-          const fromDeposit = Math.min(newDepositBal, remaining);
-          newDepositBal -= fromDeposit;
-          remaining -= fromDeposit;
-          const fromProfit = Math.min(newProfitBal, remaining);
-          newProfitBal -= fromProfit;
-        }
-
-        // If selected crypto sub-wallet didn't cover the full debit, deduct remainder from other sub-wallets
-        let subRemaining = Math.max(0, numAmt - currentVal);
-        if (subRemaining > 0) {
-          for (const f of ['usdtTrc20Balance', 'btcBalance', 'usdtBep20Balance', 'ltcBalance']) {
-            if (f === targetField || subRemaining <= 0) continue;
-            const bal = Number(user[f] || 0);
-            if (bal > 0) {
-              const take = Math.min(bal, subRemaining);
-              updateData[f] = bal - take;
-              subRemaining -= take;
-            }
-          }
-        }
-
-        updateData.depositBalance = newDepositBal;
-        updateData.profitBalance = newProfitBal;
-        updateData.balance = newDepositBal + newProfitBal;
+      if (!isCredit && numAmt > currentCoinVal) {
+        return res.status(400).json({
+          success: false,
+          message: `Insufficient ${currencyName} wallet balance ($${currentCoinVal.toFixed(2)}) to debit $${numAmt.toFixed(2)}.`
+        });
       }
+
+      for (const field of CRYPTO_BALANCE_FIELDS) {
+        updateData[field] = unified[field];
+      }
+      updateData[targetField] = isCredit
+        ? roundCents(currentCoinVal + numAmt)
+        : roundCents(Math.max(0, currentCoinVal - numAmt));
+
+      const newTotal = roundCents(
+        CRYPTO_BALANCE_FIELDS.reduce((sum, field) => sum + Number(updateData[field] || 0), 0)
+      );
+      updateData.depositBalance = 0;
+      updateData.profitBalance = newTotal;
+      updateData.balance = newTotal;
     }
 
 
@@ -726,12 +703,17 @@ router.post(['/admin/users/balance', '/admin/users/:id/balance', '/users/balance
       }
     });
 
+    const baseDesc = remark || note || `Admin ${isCredit ? 'credit' : 'debit'} of $${numAmt.toFixed(2)}`;
+    const taggedDesc = baseDesc.toLowerCase().includes(currencyName.toLowerCase())
+      ? baseDesc
+      : `${baseDesc} [${currencyName}]`;
+
     await prisma.transaction.create({
       data: {
         userId: user.id,
         type: isCredit ? 'ADMIN_CREDIT' : 'ADMIN_DEBIT',
         amount: numAmt,
-        description: remark || note || `Admin ${isCredit ? 'credit' : 'debit'} of $${numAmt.toFixed(2)} to ${rawWallet}`,
+        description: taggedDesc,
         status: 'COMPLETED'
       }
     }).catch(err => console.error('Failed to create transaction log:', err));
@@ -1058,20 +1040,24 @@ router.post('/admin/deposits/:id/approve', async (req, res) => {
     });
 
     // Update user balances:
-    // - If credited directly to Profit Balance: add to profitBalance, balance, currency wallet, totalDeposits.
-    // - If approved for a plan (default): stake into stakedBalance & totalDeposits (capital returns to depositBalance on maturity).
+    // - If credited directly to Available Wallet ('profit'): add to coin wallet, balance, profitBalance, totalDeposits.
+    // - If approved for a plan (default): stake into stakedBalance & totalDeposits (capital returns to unified balance on maturity).
     if (deposit.userId) {
-      const field = getCurrencyField(deposit.currency);
+      const field = getCurrencyField(deposit.currency) || 'usdtTrc20Balance';
       const updateData = {
         totalDeposits: { increment: deposit.amount }
       };
 
       if (isProfit) {
-        updateData.profitBalance = { increment: deposit.amount };
-        updateData.balance = { increment: deposit.amount };
-        if (field) {
-          updateData[field] = { increment: deposit.amount };
+        const unified = getUnifiedBalanceBreakdown(deposit.user);
+        for (const f of CRYPTO_BALANCE_FIELDS) {
+          updateData[f] = unified[f];
         }
+        updateData[field] = roundCents((unified[field] || 0) + Number(deposit.amount || 0));
+        const newTotal = roundCents(unified.totalBalance + Number(deposit.amount || 0));
+        updateData.depositBalance = 0;
+        updateData.profitBalance = newTotal;
+        updateData.balance = newTotal;
       } else {
         updateData.stakedBalance = { increment: deposit.amount };
       }
@@ -1122,7 +1108,8 @@ router.post('/admin/deposits/:id/approve', async (req, res) => {
         userId: deposit.userId,
         depositAmount: deposit.amount,
         depositUser: deposit.user,
-        source: 'deposit'
+        source: 'deposit',
+        currency: deposit.currency
       });
     } catch (refErr) {
       console.error('Error processing referral commission on deposit approve:', refErr);
@@ -1398,14 +1385,12 @@ router.post('/admin/withdrawals/:id/reject', async (req, res) => {
       });
       if (transition.count !== 1) return null;
 
-      const field = getCurrencyField(withdrawal.currency);
+      const field = getCurrencyField(withdrawal.currency) || 'usdtTrc20Balance';
       const updateData = {
         balance: { increment: withdrawal.amount },
-        profitBalance: { increment: withdrawal.amount }
+        profitBalance: { increment: withdrawal.amount },
+        [field]: { increment: withdrawal.amount }
       };
-      if (field) {
-        updateData[field] = { increment: withdrawal.amount };
-      }
 
       await tx.user.update({
         where: { id: withdrawal.userId },

@@ -5,6 +5,7 @@ import jwt from 'jsonwebtoken';
 import prisma from '../lib/prisma.js';
 import { sendEmail, sendNewReferralRegisteredEmail } from '../services/emailService.js';
 import { extractWalletUpdates, formatUserWallets } from '../lib/walletFields.js';
+import { getUnifiedBalanceBreakdown, hasUserInvested } from '../lib/balances.js';
 
 
 export const getClientIp = (req) => {
@@ -117,46 +118,50 @@ router.get(['/public/upline-info', '/upline-info'], async (req, res) => {
 });
 
 // Helper to format user response (exclude password)
-const formatUser = (user) => ({
-  id: user.id,
-  email: user.email,
-  username: user.username || user.email.split('@')[0],
-  fullName: user.fullName || user.username || 'User',
-  full_name: user.fullName || user.username || 'User',
-  role: user.role,
-  balance: Number(user.balance || 0),
-  depositBalance: Number(user.depositBalance || 0),
-  deposit_balance: Number(user.depositBalance || 0),
-  profitBalance: Number(user.profitBalance || 0),
-  profit_balance: Number(user.profitBalance || 0),
-  btcBalance: Number(user.btcBalance || 0),
-  btc_balance: Number(user.btcBalance || 0),
-  usdtTrc20Balance: Number(user.usdtTrc20Balance || 0),
-  usdt_trc20_balance: Number(user.usdtTrc20Balance || 0),
-  usdtBep20Balance: Number(user.usdtBep20Balance || 0),
-  usdt_bep20_balance: Number(user.usdtBep20Balance || 0),
-  ltcBalance: Number(user.ltcBalance || 0),
-  ltc_balance: Number(user.ltcBalance || 0),
-  stakedBalance: Number(user.stakedBalance || 0),
-  staked_balance: Number(user.stakedBalance || 0),
-  totalEarnings: Number(user.totalEarnings || 0),
-  total_earning: Number(user.totalEarnings || 0),
-  totalDeposits: Number(user.totalDeposits || 0),
-  total_deposit: Number(user.totalDeposits || 0),
-  totalWithdrawals: Number(user.totalWithdrawals || 0),
-  total_withdrawal: Number(user.totalWithdrawals || 0),
-  secretQuestion: user.secretQuestion,
-  referralCode: user.referralCode,
-  isEmailVerified: user.isEmailVerified,
-  ...formatUserWallets(user),
-  createdAt: user.createdAt,
-  lastLoginAt: user.lastLoginAt,
-  last_login_at: user.lastLoginAt,
-  lastLoginIp: user.lastLoginIp || 'N/A',
-  last_login_ip: user.lastLoginIp || 'N/A',
-  adminNote: user.adminNote || '',
-  admin_note: user.adminNote || '',
-});
+const formatUser = (user) => {
+  const unified = getUnifiedBalanceBreakdown(user);
+  return {
+    id: user.id,
+    email: user.email,
+    username: user.username || user.email.split('@')[0],
+    fullName: user.fullName || user.username || 'User',
+    full_name: user.fullName || user.username || 'User',
+    role: user.role,
+    balance: unified.totalBalance,
+    depositBalance: 0,
+    deposit_balance: 0,
+    profitBalance: unified.totalBalance,
+    profit_balance: unified.totalBalance,
+    btcBalance: unified.btcBalance,
+    btc_balance: unified.btcBalance,
+    usdtTrc20Balance: unified.usdtTrc20Balance,
+    usdt_trc20_balance: unified.usdtTrc20Balance,
+    usdtBep20Balance: unified.usdtBep20Balance,
+    usdt_bep20_balance: unified.usdtBep20Balance,
+    ltcBalance: unified.ltcBalance,
+    ltc_balance: unified.ltcBalance,
+    hasInvested: hasUserInvested(user),
+    stakedBalance: Number(user.stakedBalance || 0),
+    staked_balance: Number(user.stakedBalance || 0),
+    totalEarnings: Number(user.totalEarnings || 0),
+    total_earning: Number(user.totalEarnings || 0),
+    totalDeposits: Number(user.totalDeposits || 0),
+    total_deposit: Number(user.totalDeposits || 0),
+    totalWithdrawals: Number(user.totalWithdrawals || 0),
+    total_withdrawal: Number(user.totalWithdrawals || 0),
+    secretQuestion: user.secretQuestion,
+    referralCode: user.referralCode,
+    isEmailVerified: user.isEmailVerified,
+    ...formatUserWallets(user),
+    createdAt: user.createdAt,
+    lastLoginAt: user.lastLoginAt,
+    last_login_at: user.lastLoginAt,
+    lastLoginIp: user.lastLoginIp || 'N/A',
+    last_login_ip: user.lastLoginIp || 'N/A',
+    adminNote: user.adminNote || '',
+    admin_note: user.adminNote || '',
+  };
+};
 
 // POST /api/auth/register
 router.post('/register', async (req, res) => {
