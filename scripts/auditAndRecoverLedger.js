@@ -200,10 +200,16 @@ function reconstructUserLedger(user, planMap) {
   const expectedBalance = sumCoins(coins);
   const expectedTotalEarnings = roundCents(totalDepositProfits + commissionSum + bonusSum);
 
-  // Detect probable OxaPay double-credit history
+  // Detect probable OxaPay double-credit history vs unexplained balance excess
   const oxapayApproved = validDeposits.filter((d) => d.paymentMethod === 'crypto_automatic');
-  if (oxapayApproved.length > 0 && Number(user.balance || 0) > expectedBalance + THRESHOLD) {
-    notes.push(`Has ${oxapayApproved.length} crypto_automatic (OxaPay) deposit(s) that may have double-credited balance`);
+  if (Number(user.balance || 0) > expectedBalance + THRESHOLD) {
+    if (oxapayApproved.length > 0) {
+      notes.push(`Has ${oxapayApproved.length} crypto_automatic (OxaPay) deposit(s) that may have double-credited balance`);
+    } else {
+      flags.push(
+        `Current balance ($${roundCents(user.balance).toFixed(2)}) exceeds reconstructed ledger ($${expectedBalance.toFixed(2)}) without OxaPay double-credit history`
+      );
+    }
   }
 
   return {
@@ -316,14 +322,7 @@ async function main() {
       const updated = await prisma.user.updateMany({
         where: {
           id: user.id,
-          balance: user.balance,
-          depositBalance: user.depositBalance,
-          profitBalance: user.profitBalance,
-          stakedBalance: user.stakedBalance,
-          btcBalance: user.btcBalance,
-          usdtTrc20Balance: user.usdtTrc20Balance,
-          usdtBep20Balance: user.usdtBep20Balance,
-          ltcBalance: user.ltcBalance,
+          updatedAt: user.updatedAt,
         },
         data: {
           balance: ledger.expectedBalance,
