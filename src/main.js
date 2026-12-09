@@ -1251,7 +1251,7 @@ app.post('/api/deposit/confirm', async (req, res) => {
       return res.status(401).json({ success: false, message: 'Authentication required' });
     }
 
-    const { orderId, txHash } = req.body;
+    const { orderId, txHash, depositUsername } = req.body;
     const deposit = await prisma.deposit.findUnique({ where: { id: orderId } });
     if (!deposit) {
       return res.status(404).json({ success: false, message: 'Deposit order not found.' });
@@ -1261,12 +1261,16 @@ app.post('/api/deposit/confirm', async (req, res) => {
       return res.status(403).json({ success: false, message: 'Unauthorized: You do not own this deposit order.' });
     }
 
+    const cleanUsername = depositUsername ? String(depositUsername).trim() : null;
     const updated = await prisma.deposit.update({
       where: { id: orderId },
       data: {
         txHash: txHash || '',
+        depositUsername: cleanUsername,
         status: 'PENDING',
-        adminNote: `User submitted TXID: ${txHash}`
+        adminNote: cleanUsername
+          ? `User submitted TXID: ${txHash} (Username: ${cleanUsername})`
+          : `User submitted TXID: ${txHash}`
       }
     });
 

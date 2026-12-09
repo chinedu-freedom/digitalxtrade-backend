@@ -73,8 +73,9 @@ model Deposit {
   amount        Float
   currency      String    @default("USDT (TRC20)")
   paymentMethod String    @default("crypto") // "balance" | "crypto"
-  walletAddress String?
-  txHash        String?
+  walletAddress   String?
+  txHash          String?
+  depositUsername String?
   status            String    @default("PENDING") // "PENDING", "APPROVED", "REJECTED", "COMPLETED"
   adminNote         String?
   lastProfitAt      DateTime?
