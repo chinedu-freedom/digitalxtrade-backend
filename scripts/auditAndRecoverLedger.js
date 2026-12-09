@@ -5,6 +5,12 @@ import { CRYPTO_BALANCE_FIELDS, getCurrencyBalanceField, roundCents } from '../s
 const APPLY = process.argv.includes('--apply');
 const BACKUP_CONFIRMED = process.env.BALANCE_BACKUP_CONFIRMED === 'YES';
 const FILTER_USER = process.argv.find((arg) => arg.startsWith('--user='))?.split('=')[1]?.toLowerCase() || '';
+const APPROVE_REVIEWED = new Set(
+  (process.argv.find((arg) => arg.startsWith('--approve-reviewed='))?.split('=')[1] || '')
+    .split(',')
+    .map((u) => u.trim().toLowerCase())
+    .filter(Boolean)
+);
 const THRESHOLD = 0.02;
 
 const differs = (a, b) => Math.abs(roundCents(a) - roundCents(b)) > THRESHOLD;
@@ -318,7 +324,8 @@ async function main() {
       status: hasDiff ? (ledger.flags.length > 0 ? 'NEEDS_REVIEW' : 'SAFE_TO_APPLY') : 'IN_SYNC',
     };
 
-    if (APPLY && hasDiff && ledger.flags.length === 0) {
+    const isApprovedReviewed = APPROVE_REVIEWED.has(String(user.username || '').toLowerCase());
+    if (APPLY && hasDiff && (ledger.flags.length === 0 || isApprovedReviewed)) {
       const updated = await prisma.user.updateMany({
         where: {
           id: user.id,
@@ -332,7 +339,12 @@ async function main() {
           ...ledger.expectedCoins,
         },
       });
-      entry.status = updated.count === 1 ? 'APPLIED' : 'SKIPPED_CONCURRENT_CHANGE';
+      entry.status =
+        updated.count === 1
+          ? isApprovedReviewed && ledger.flags.length > 0
+            ? 'APPLIED_REVIEWED'
+            : 'APPLIED'
+          : 'SKIPPED_CONCURRENT_CHANGE';
       if (updated.count === 1) appliedCount += 1;
     }
 
