@@ -722,7 +722,7 @@ router.post(['/admin/users/balance', '/admin/users/:id/balance', '/users/balance
       success: true,
       message: `User ${rawWallet} ${isCredit ? 'credited' : 'debited'} by $${numAmt.toFixed(2)} successfully!`,
       user: formatUser(updatedUser),
-      newBalance: newVal
+      newBalance: updatedUser.balance
     });
   } catch (err) {
     console.error('Update balance error:', err);
