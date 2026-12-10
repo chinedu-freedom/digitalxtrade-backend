@@ -848,23 +848,34 @@ app.post(['/api/deposit', '/api/deposits'], async (req, res) => {
       }
       updateData[currencyBalanceField] = roundCents(Math.max(0, specificBal - numAmount));
 
-      const { updatedUser, depositOrder } = await prisma.$transaction(async (tx) => {
-        const debit = await tx.user.updateMany({
-          where: {
-            id: user.id,
-            balance: user.balance,
-            depositBalance: user.depositBalance,
-            profitBalance: user.profitBalance,
-            btcBalance: user.btcBalance,
-            usdtTrc20Balance: user.usdtTrc20Balance,
-            usdtBep20Balance: user.usdtBep20Balance,
-            ltcBalance: user.ltcBalance,
-          },
-          data: updateData,
-        });
-        if (debit.count !== 1) return { updatedUser: null, depositOrder: null };
+      const { updatedUser, depositOrder, insufficient } = await prisma.$transaction(async (tx) => {
+        const freshUser = await tx.user.findUnique({ where: { id: user.id } });
+        if (!freshUser) return { updatedUser: null, depositOrder: null, insufficient: false };
 
-        const refreshed = await tx.user.findUnique({ where: { id: user.id } });
+        const freshUnified = getUnifiedBalanceBreakdown(freshUser);
+        const freshSpecificBal = freshUnified[currencyBalanceField] || 0;
+        if (freshSpecificBal < numAmount || freshUnified.totalBalance < numAmount) {
+          return { updatedUser: null, depositOrder: null, insufficient: { specificBal: freshSpecificBal } };
+        }
+
+        const freshNewTotalBal = roundCents(Math.max(0, freshUnified.totalBalance - numAmount));
+        const freshUpdateData = {
+          stakedBalance: { increment: numAmount },
+          totalDeposits: { increment: numAmount },
+          depositBalance: 0,
+          profitBalance: freshNewTotalBal,
+          balance: freshNewTotalBal
+        };
+        for (const field of CRYPTO_BALANCE_FIELDS) {
+          freshUpdateData[field] = freshUnified[field];
+        }
+        freshUpdateData[currencyBalanceField] = roundCents(Math.max(0, freshSpecificBal - numAmount));
+
+        const refreshed = await tx.user.update({
+          where: { id: user.id },
+          data: freshUpdateData,
+        });
+
         const createdOrder = await tx.deposit.create({
           data: {
             userId: user.id,
@@ -888,8 +899,15 @@ app.post(['/api/deposit', '/api/deposits'], async (req, res) => {
           }
         });
 
-        return { updatedUser: refreshed, depositOrder: createdOrder };
+        return { updatedUser: refreshed, depositOrder: createdOrder, insufficient: false };
       });
+
+      if (insufficient) {
+        return res.status(400).json({
+          success: false,
+          message: `Insufficient ${currencyLabel} balance ($${insufficient.specificBal.toFixed(2)}). You requested $${numAmount.toFixed(2)}. Please choose Crypto Topup or select a currency with sufficient funds.`
+        });
+      }
 
       if (!updatedUser || !depositOrder) {
         return res.status(409).json({
