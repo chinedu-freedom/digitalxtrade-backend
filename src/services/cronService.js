@@ -113,13 +113,25 @@ export async function runProfitPayouts(targetUserId = null) {
         const depositAmount = parseFloat(deposit.amount || 0);
         if (depositAmount <= 0) continue;
 
-        // Determine if Hourly or Daily plan
+        // Determine if After-Maturity (After Hours / After Days), Hourly, or Daily plan
         const paymentPeriod = String(plan.paymentPeriod || '').toLowerCase();
         const profitType = String(plan.profitType || '').toLowerCase();
-        const isHourly = paymentPeriod === 'hourly' || Boolean(plan.durationHours) || profitType.includes('hour');
+        const isAfterHours = paymentPeriod === 'after hours' || paymentPeriod === 'after_hours' || paymentPeriod === 'after specific hours';
+        const isAfterDays = paymentPeriod === 'after days' || paymentPeriod === 'after_days' || paymentPeriod === 'after specific days';
+        const isAfterMaturity = isAfterHours || isAfterDays;
+        const isHourly = !isAfterMaturity && (paymentPeriod === 'hourly' || Boolean(plan.durationHours) || profitType.includes('hour'));
 
-        const cycleMs = isHourly ? 60 * 60 * 1000 : 24 * 60 * 60 * 1000;
-        const totalCycles = isHourly
+        const cycleMs = isAfterHours
+          ? (plan.durationHours || plan.durationDays || 1) * 60 * 60 * 1000
+          : isAfterDays
+          ? (plan.durationDays || plan.durationHours || 1) * 24 * 60 * 60 * 1000
+          : isHourly
+          ? 60 * 60 * 1000
+          : 24 * 60 * 60 * 1000;
+
+        const totalCycles = isAfterMaturity
+          ? 1
+          : isHourly
           ? (plan.durationHours || (plan.durationDays ? plan.durationDays * 24 : 72))
           : (plan.durationDays || 30);
 
