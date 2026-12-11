@@ -2,6 +2,7 @@
 
 import { PrismaClient } from '@prisma/client';
 import { getCurrencyBalanceField as resolveCurrencyField } from '../lib/balances.js';
+import { sendMail } from './emailService.js';
 
 const prisma = new PrismaClient();
 
@@ -392,6 +393,25 @@ async function finalizeCompletedInvestment(deposit, user, plan, capitalReturn, s
     await prisma.$transaction(ops);
     stats.completedInvestments += 1;
     console.log(`[CRON] Investment ${deposit.id} for user ${user.email} marked COMPLETED.`);
+
+    if (user?.email) {
+      const subject = `Investment Completed: ${plan.name}`;
+      const capitalMsg = capitalReturn
+        ? `Your principal of $${depositAmount.toFixed(2)} has been returned to your account balance.`
+        : `Your investment package has reached maturity.`;
+      const html = `
+        <div style="font-family: Arial, sans-serif; color: #1e293b; max-width: 600px; margin: 0 auto;">
+          <h2 style="color: #0085d0;">Investment Completed</h2>
+          <p>Hello ${user.username || user.fullName || 'Investor'},</p>
+          <p>Your investment in <strong>${plan.name}</strong> ($${depositAmount.toFixed(2)}) has matured and is now <strong>COMPLETED</strong>.</p>
+          <p>${capitalMsg}</p>
+          <p style="margin-top: 20px; font-size: 12px; color: #64748b;">DigitalXTrade Automated System</p>
+        </div>
+      `;
+      sendMail({ to: user.email, subject, html }).catch((e) =>
+        console.error(`[CRON] Error sending completion email to ${user.email}:`, e)
+      );
+    }
   } catch (err) {
     console.error(`[CRON] Error finalizing investment ${deposit.id}:`, err);
   }
