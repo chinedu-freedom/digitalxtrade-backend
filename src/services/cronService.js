@@ -2,7 +2,7 @@
 
 import { PrismaClient } from '@prisma/client';
 import { getCurrencyBalanceField as resolveCurrencyField } from '../lib/balances.js';
-import { sendMail } from './emailService.js';
+import { sendEmail } from './emailService.js';
 
 const prisma = new PrismaClient();
 
@@ -408,7 +408,7 @@ async function finalizeCompletedInvestment(deposit, user, plan, capitalReturn, s
           <p style="margin-top: 20px; font-size: 12px; color: #64748b;">DigitalXTrade Automated System</p>
         </div>
       `;
-      sendMail({ to: user.email, subject, html }).catch((e) =>
+      sendEmail({ to: user.email, subject, html }).catch((e) =>
         console.error(`[CRON] Error sending completion email to ${user.email}:`, e)
       );
     }
