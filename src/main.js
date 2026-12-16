@@ -602,20 +602,19 @@ app.post('/api/withdraw', async (req, res) => {
     const netAmount = parseFloat(Math.max(0, numAmount - charge).toFixed(2));
 
     const withdrawal = await prisma.$transaction(async (tx) => {
-      const debit = await tx.user.updateMany({
-        where: {
-          id: user.id,
-          balance: user.balance,
-          depositBalance: user.depositBalance,
-          profitBalance: user.profitBalance,
-          btcBalance: user.btcBalance,
-          usdtTrc20Balance: user.usdtTrc20Balance,
-          usdtBep20Balance: user.usdtBep20Balance,
-          ltcBalance: user.ltcBalance,
-        },
+      const freshUser = await tx.user.findUnique({ where: { id: user.id } });
+      if (!freshUser) return null;
+
+      const freshUnified = getUnifiedBalanceBreakdown(freshUser);
+      const freshSpecificBal = freshUnified[currencyField] || 0;
+      if (freshSpecificBal < numAmount || freshUnified.totalBalance < numAmount) {
+        return null;
+      }
+
+      await tx.user.update({
+        where: { id: user.id },
         data: dataToDecrement,
       });
-      if (debit.count !== 1) return null;
 
       const createdWithdrawal = await tx.withdrawal.create({
         data: {
