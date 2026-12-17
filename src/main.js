@@ -606,7 +606,7 @@ app.post('/api/withdraw', async (req, res) => {
       if (!freshUser) return null;
 
       const freshUnified = getUnifiedBalanceBreakdown(freshUser);
-      const freshSpecificBal = freshUnified[currencyField] || 0;
+      const freshSpecificBal = freshUnified[withdrawSubField] || 0;
       if (freshSpecificBal < numAmount || freshUnified.totalBalance < numAmount) {
         return null;
       }
